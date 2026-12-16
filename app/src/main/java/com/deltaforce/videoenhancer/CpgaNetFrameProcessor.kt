@@ -1,0 +1,257 @@
+package com.deltaforce.videoenhancer
+
+import android.media.Image
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Converts one decoded YUV_420_888 frame to the CPGA-Net tensor contract,
+ * runs the GPU model, then maps its low-resolution luminance correction
+ * back onto the original-resolution luma plane.
+ *
+ * Chroma is intentionally not modified. This retains the source frame's
+ * original spatial detail and chroma planes instead of upscaling the
+ * model's 256x256 RGB output into a low-resolution video.
+ */
+class CpgaNetFrameProcessor(
+    private val engine: CpgaNetEngine
+) {
+    private val inputTensor = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT)
+    private val outputGain = FloatArray(
+        CpgaNetEngine.INPUT_WIDTH * CpgaNetEngine.INPUT_HEIGHT
+    )
+
+    /**
+     * Returns an 8-bit full-resolution luma plane.
+     *
+     * The caller must keep [image] valid only for the duration of this call
+     * and copy the returned luma into the encoder's Y plane before releasing
+     * the decoder output buffer.
+     */
+    @Synchronized
+    fun enhanceLuma(image: Image): ByteArray {
+        require(image.format == android.graphics.ImageFormat.YUV_420_888) {
+            "Decoder harus menghasilkan YUV_420_888"
+        }
+        val width = image.width
+        val height = image.height
+        require(width > 0 && height > 0) { "Ukuran frame tidak valid" }
+
+        val planes = image.planes
+        require(planes.size >= 3) { "Frame tidak memiliki tiga plane YUV" }
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+        val yBase = yBuffer.position()
+        val uBase = uBuffer.position()
+        val vBase = vBuffer.position()
+
+        val cropSize = min(width, height).toFloat()
+        val cropLeft = (width - cropSize) * 0.5f
+        val cropTop = (height - cropSize) * 0.5f
+
+        buildInputTensor(
+            width, height, cropLeft, cropTop, cropSize,
+            yBuffer, yBase, yPlane.rowStride, yPlane.pixelStride,
+            uBuffer, uBase, uPlane.rowStride, uPlane.pixelStride,
+            vBuffer, vBase, vPlane.rowStride, vPlane.pixelStride
+        )
+
+        val enhanced = engine.enhance(inputTensor)
+        buildGainMap(inputTensor, enhanced)
+
+        val output = ByteArray(width * height)
+        for (row in 0 until height) {
+            val sourceRow = yBase + row * yPlane.rowStride
+            for (column in 0 until width) {
+                val sourceIndex = sourceRow + column * yPlane.pixelStride
+                val sourceY = yBuffer.get(sourceIndex).toInt() and 0xFF
+                val mapX = (column.toFloat() / max(1, width - 1)) *
+                    (CpgaNetEngine.INPUT_WIDTH - 1)
+                val mapY = (row.toFloat() / max(1, height - 1)) *
+                    (CpgaNetEngine.INPUT_HEIGHT - 1)
+                val gain = sampleGain(mapX, mapY)
+                output[row * width + column] =
+                    (sourceY * gain).toInt().coerceIn(0, 255).toByte()
+            }
+        }
+        return output
+    }
+
+    private fun buildInputTensor(
+        width: Int,
+        height: Int,
+        cropLeft: Float,
+        cropTop: Float,
+        cropSize: Float,
+        yBuffer: java.nio.ByteBuffer,
+        yBase: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uBuffer: java.nio.ByteBuffer,
+        uBase: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vBuffer: java.nio.ByteBuffer,
+        vBase: Int,
+        vRowStride: Int,
+        vPixelStride: Int
+    ) {
+        val targetWidth = CpgaNetEngine.INPUT_WIDTH
+        val targetHeight = CpgaNetEngine.INPUT_HEIGHT
+        val planeSize = targetWidth * targetHeight
+
+        for (targetY in 0 until targetHeight) {
+            val sourceY = cropTop +
+                ((targetY + 0.5f) / targetHeight) * cropSize - 0.5f
+            for (targetX in 0 until targetWidth) {
+                val sourceX = cropLeft +
+                    ((targetX + 0.5f) / targetWidth) * cropSize - 0.5f
+                val rgb = sampleRgb(
+                    sourceX, sourceY, width, height,
+                    yBuffer, yBase, yRowStride, yPixelStride,
+                    uBuffer, uBase, uRowStride, uPixelStride,
+                    vBuffer, vBase, vRowStride, vPixelStride
+                )
+                val index = targetY * targetWidth + targetX
+                inputTensor[index] = rgb[0]
+                inputTensor[planeSize + index] = rgb[1]
+                inputTensor[2 * planeSize + index] = rgb[2]
+            }
+        }
+    }
+
+    private fun sampleRgb(
+        x: Float,
+        y: Float,
+        width: Int,
+        height: Int,
+        yBuffer: java.nio.ByteBuffer,
+        yBase: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uBuffer: java.nio.ByteBuffer,
+        uBase: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vBuffer: java.nio.ByteBuffer,
+        vBase: Int,
+        vRowStride: Int,
+        vPixelStride: Int
+    ): FloatArray {
+        val x0 = floor(x).toInt().coerceIn(0, width - 1)
+        val y0 = floor(y).toInt().coerceIn(0, height - 1)
+        val x1 = min(width - 1, x0 + 1)
+        val y1 = min(height - 1, y0 + 1)
+        val fx = (x - floor(x)).coerceIn(0f, 1f)
+        val fy = (y - floor(y)).coerceIn(0f, 1f)
+
+        val p00 = readRgb(
+            x0, y0, yBuffer, yBase, yRowStride, yPixelStride,
+            uBuffer, uBase, uRowStride, uPixelStride,
+            vBuffer, vBase, vRowStride, vPixelStride
+        )
+        val p10 = readRgb(
+            x1, y0, yBuffer, yBase, yRowStride, yPixelStride,
+            uBuffer, uBase, uRowStride, uPixelStride,
+            vBuffer, vBase, vRowStride, vPixelStride
+        )
+        val p01 = readRgb(
+            x0, y1, yBuffer, yBase, yRowStride, yPixelStride,
+            uBuffer, uBase, uRowStride, uPixelStride,
+            vBuffer, vBase, vRowStride, vPixelStride
+        )
+        val p11 = readRgb(
+            x1, y1, yBuffer, yBase, yRowStride, yPixelStride,
+            uBuffer, uBase, uRowStride, uPixelStride,
+            vBuffer, vBase, vRowStride, vPixelStride
+        )
+
+        val result = FloatArray(3)
+        for (channel in 0..2) {
+            val top = p00[channel] + (p10[channel] - p00[channel]) * fx
+            val bottom = p01[channel] + (p11[channel] - p01[channel]) * fx
+            result[channel] = (top + (bottom - top) * fy).coerceIn(0f, 1f)
+        }
+        return result
+    }
+
+    private fun readRgb(
+        x: Int,
+        y: Int,
+        yBuffer: java.nio.ByteBuffer,
+        yBase: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uBuffer: java.nio.ByteBuffer,
+        uBase: Int,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vBuffer: java.nio.ByteBuffer,
+        vBase: Int,
+        vRowStride: Int,
+        vPixelStride: Int
+    ): FloatArray {
+        val luma = (yBuffer.get(yBase + y * yRowStride + x * yPixelStride)
+            .toInt() and 0xFF).toFloat()
+        val chromaX = x / 2
+        val chromaY = y / 2
+        val u = (uBuffer.get(uBase + chromaY * uRowStride + chromaX * uPixelStride)
+            .toInt() and 0xFF).toFloat() - 128f
+        val v = (vBuffer.get(vBase + chromaY * vRowStride + chromaX * vPixelStride)
+            .toInt() and 0xFF).toFloat() - 128f
+
+        // Standard limited-range BT.601 YUV to RGB conversion.
+        val c = max(0f, luma - 16f)
+        val red = (1.164383f * c + 1.596027f * v) / 255f
+        val green = (1.164383f * c - 0.391762f * u - 0.812968f * v) / 255f
+        val blue = (1.164383f * c + 2.017232f * u) / 255f
+        return floatArrayOf(
+            red.coerceIn(0f, 1f),
+            green.coerceIn(0f, 1f),
+            blue.coerceIn(0f, 1f)
+        )
+    }
+
+    private fun buildGainMap(original: FloatArray, enhanced: FloatArray) {
+        val pixels = outputGain.size
+        for (index in 0 until pixels) {
+            val redIndex = index
+            val greenIndex = pixels + index
+            val blueIndex = pixels * 2 + index
+            val inputLuma = 0.2126f * original[redIndex] +
+                0.7152f * original[greenIndex] +
+                0.0722f * original[blueIndex]
+            val outputLuma = 0.2126f * enhanced[redIndex].coerceIn(0f, 1f) +
+                0.7152f * enhanced[greenIndex].coerceIn(0f, 1f) +
+                0.0722f * enhanced[blueIndex].coerceIn(0f, 1f)
+            outputGain[index] = if (inputLuma > 0.012f) {
+                (outputLuma / inputLuma).coerceIn(0.55f, 2.8f)
+            } else {
+                1f
+            }
+        }
+    }
+
+    private fun sampleGain(x: Float, y: Float): Float {
+        val width = CpgaNetEngine.INPUT_WIDTH
+        val height = CpgaNetEngine.INPUT_HEIGHT
+        val x0 = floor(x).toInt().coerceIn(0, width - 1)
+        val y0 = floor(y).toInt().coerceIn(0, height - 1)
+        val x1 = min(width - 1, x0 + 1)
+        val y1 = min(height - 1, y0 + 1)
+        val fx = (x - floor(x)).coerceIn(0f, 1f)
+        val fy = (y - floor(y)).coerceIn(0f, 1f)
+        val top = outputGain[y0 * width + x0] * (1f - fx) +
+            outputGain[y0 * width + x1] * fx
+        val bottom = outputGain[y1 * width + x0] * (1f - fx) +
+            outputGain[y1 * width + x1] * fx
+        return top * (1f - fy) + bottom * fy
+    }
+}
