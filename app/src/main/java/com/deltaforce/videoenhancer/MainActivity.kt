@@ -3,10 +3,12 @@ package com.deltaforce.videoenhancer
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -29,6 +31,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var statusView: TextView
     private lateinit var modelButton: Button
     private lateinit var playPauseButton: Button
+    private lateinit var aiProgressBar: ProgressBar
+    private lateinit var aiProgressLabel: TextView
 
     private var selectedVideoUri: Uri? = null
     private var previewAspectRatio = 16f / 9f
@@ -127,6 +131,9 @@ class MainActivity : ComponentActivity() {
                 if (currentPlayer.isPlaying) {
                     currentPlayer.pause()
                 } else {
+                    if (currentPlayer.playbackState == Player.STATE_ENDED) {
+                        currentPlayer.seekTo(0L)
+                    }
                     currentPlayer.play()
                 }
                 updatePlayPauseButton(currentPlayer.isPlaying)
@@ -163,6 +170,35 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
+        )
+
+        aiProgressLabel = TextView(this).apply {
+            text = "PROGRES PERSIAPAN MODEL AI"
+            textSize = 11f
+            setTextColor(0xFFB8C0CC.toInt())
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        content.addView(aiProgressLabel, matchWidthWrapHeight())
+
+        aiProgressBar = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+        }
+        content.addView(
+            aiProgressBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(6)
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(8)
+            }
         )
 
         val note = TextView(this).apply {
@@ -268,12 +304,20 @@ class MainActivity : ComponentActivity() {
 
         isModelLoading = true
         modelButton.isEnabled = false
-        modelButton.text = "MEMUAT MODEL AI..."
+        modelButton.text = "MENYIAPKAN AI..."
+        aiProgressLabel.visibility = View.VISIBLE
+        aiProgressBar.visibility = View.VISIBLE
+        aiProgressLabel.text = "1/2 • Memuat model dan menyiapkan runtime GPU"
+        statusView.text = "Menyiapkan CPGA-Net LiteRT..."
 
         aiExecutor.execute {
             var loadedEngine: CpgaNetEngine? = null
             try {
                 loadedEngine = CpgaNetEngine.create(this)
+                runOnUiThread {
+                    aiProgressLabel.text = "2/2 • Menjalankan inferensi uji pada GPU"
+                    statusView.text = "Model termuat • sedang menguji inferensi GPU..."
+                }
                 // Warm-up inference verifies model loading, tensor layout and GPU execution.
                 val testInput = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT) { 0.12f }
                 val testOutput = loadedEngine.enhance(testInput)
@@ -288,8 +332,11 @@ class MainActivity : ComponentActivity() {
                     isModelLoading = false
                     modelButton.isEnabled = true
                     modelButton.text = "MODEL AI GPU SIAP"
+                    aiProgressBar.visibility = View.GONE
+                    aiProgressLabel.text = "SELESAI • Model siap digunakan"
+                    aiProgressLabel.visibility = View.VISIBLE
                     statusView.text =
-                        "Inferensi CPGA-Net berhasil • GPU aktif • video belum diproses"
+                        "CPGA-Net aktif • inferensi GPU berhasil • pemrosesan video belum tersedia"
                 }
             } catch (error: Exception) {
                 loadedEngine?.close()
@@ -297,6 +344,9 @@ class MainActivity : ComponentActivity() {
                     isModelLoading = false
                     modelButton.isEnabled = true
                     modelButton.text = "COBA MUAT MODEL LAGI"
+                    aiProgressBar.visibility = View.GONE
+                    aiProgressLabel.text = "GAGAL • Persiapan model tidak selesai"
+                    aiProgressLabel.visibility = View.VISIBLE
                     statusView.text =
                         "Model GPU tidak dapat dijalankan: ${error.message ?: "error"}"
                 }
