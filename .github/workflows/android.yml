@@ -33,8 +33,11 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android platform and expose build tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
 
       - name: Prepare stable Android signing key
         env:
@@ -74,6 +77,7 @@ jobs:
 
       - name: Verify APK signing certificate
         run: |
+          set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           apksigner verify --print-certs "$APK"
           ACTUAL_SHA1=$(apksigner verify --print-certs "$APK" | awk -F': ' '/certificate SHA-1 digest/ {print $2; exit}' | tr '[:lower:]' '[:upper:]' | tr -d ':')
