@@ -144,6 +144,52 @@ class MediaCodecVideoPipeline(
             var processedFrames = 0L
             var muxerStartedLocal = false
 
+            fun drainEncoder(timeoutUs: Long) {
+                var outputIndex = encoder!!.dequeueOutputBuffer(encoderInfo, timeoutUs)
+                while (outputIndex >= 0 ||
+                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                ) {
+                    if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        check(!muxerStartedLocal) {
+                            "Encoder mengubah format lebih dari sekali"
+                        }
+                        videoMuxerTrack = muxer!!.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStartedLocal = true
+                        muxerStarted = true
+                    } else {
+                        val encodedBuffer = encoder.getOutputBuffer(outputIndex)
+                        if (encoderInfo.size > 0) {
+                            check(muxerStartedLocal && videoMuxerTrack >= 0) {
+                                "Muxer belum siap menerima frame"
+                            }
+                            val buffer = encodedBuffer
+                                ?: error("Encoder output buffer tidak tersedia")
+                            buffer.position(encoderInfo.offset)
+                            buffer.limit(encoderInfo.offset + encoderInfo.size)
+                            muxer!!.writeSampleData(videoMuxerTrack, buffer, encoderInfo)
+                        }
+                        val outputEos = encoderInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        encoder.releaseOutputBuffer(outputIndex, false)
+                        if (outputEos) encoderEos = true
+                    }
+                    if (encoderEos) return
+                    outputIndex = encoder.dequeueOutputBuffer(encoderInfo, 0L)
+                }
+            }
+
+            fun awaitEncoderInputIndex(): Int {
+                while (true) {
+                    check(!cancelled.get()) { "Ekspor dibatalkan" }
+                    val index = encoder!!.dequeueInputBuffer(TIMEOUT_US)
+                    if (index >= 0) return index
+                    // Drain output while waiting; otherwise a full encoder output
+                    // queue can deadlock the producer before another input is available.
+                    drainEncoder(0L)
+                }
+            }
+
             while (!encoderEos) {
                 check(!cancelled.get()) { "Ekspor dibatalkan" }
 
@@ -186,7 +232,7 @@ class MediaCodecVideoPipeline(
                             if (hasFrame) {
                                 val sourceImage = decoder.getOutputImage(outputIndex)
                                     ?: error("Decoder tidak menyediakan Image YUV")
-                                val encoderInputIndex = awaitEncoderInput(encoder)
+                                val encoderInputIndex = awaitEncoderInputIndex()
                                 val destinationImage = encoder.getInputImage(encoderInputIndex)
                                     ?: error("Encoder tidak menyediakan Image YUV")
                                 try {
@@ -222,38 +268,10 @@ class MediaCodecVideoPipeline(
                     }
                 }
 
-                var encoderOutputIndex = encoder.dequeueOutputBuffer(encoderInfo, TIMEOUT_US)
-                while (encoderOutputIndex >= 0 ||
-                    encoderOutputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
-                ) {
-                    if (encoderOutputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        check(!muxerStartedLocal) { "Encoder mengubah format lebih dari sekali" }
-                        videoMuxerTrack = muxer.addTrack(encoder.outputFormat)
-                        muxer.start()
-                        muxerStartedLocal = true
-                        muxerStarted = true
-                    } else if (encoderOutputIndex >= 0) {
-                        val encodedBuffer = encoder.getOutputBuffer(encoderOutputIndex)
-                        if (encoderInfo.size > 0) {
-                            check(muxerStartedLocal && videoMuxerTrack >= 0) {
-                                "Muxer belum siap menerima frame"
-                            }
-                            val buffer = encodedBuffer
-                                ?: error("Encoder output buffer tidak tersedia")
-                            buffer.position(encoderInfo.offset)
-                            buffer.limit(encoderInfo.offset + encoderInfo.size)
-                            muxer.writeSampleData(videoMuxerTrack, buffer, encoderInfo)
-                        }
-                        val outputEos = encoderInfo.flags and
-                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        encoder.releaseOutputBuffer(encoderOutputIndex, false)
-                        if (outputEos) encoderEos = true
-                    }
-                    if (encoderEos) break
-                    encoderOutputIndex = encoder.dequeueOutputBuffer(encoderInfo, 0L)
-                }
+                drainEncoder(0L)
             }
 
+            while (!encoderEos) drainEncoder(TIMEOUT_US)
             check(processedFrames > 0L) { "Tidak ada frame video yang berhasil diproses" }
             check(muxerStarted) { "Encoder tidak menghasilkan format output" }
 
