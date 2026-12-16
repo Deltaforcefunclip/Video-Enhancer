@@ -123,17 +123,17 @@ class MediaCodecVideoPipeline(
                 outputFile.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
+            val outputMuxer = muxer ?: error("Muxer gagal dibuat")
             if (sourceFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                 val rotation = sourceFormat.getInteger(MediaFormat.KEY_ROTATION)
                 if (rotation == 90 || rotation == 180 || rotation == 270) {
-                    muxer.setOrientationHint(rotation)
+                    outputMuxer.setOrientationHint(rotation)
                 }
             }
-            val outputMuxer = muxer ?: error("Muxer gagal dibuat")
             var audioMuxerTrack = -1
             val audioFormat = if (audioTrack >= 0) {
                 audioExtractor.getTrackFormat(audioTrack).also {
-                    audioMuxerTrack = muxer.addTrack(it)
+                    audioMuxerTrack = outputMuxer.addTrack(it)
                 }
             } else null
 
@@ -281,13 +281,13 @@ class MediaCodecVideoPipeline(
             if (audioTrack >= 0 && audioMuxerTrack >= 0) {
                 copyAudioTrack(
                     audioExtractor,
-                    muxer,
+                    outputMuxer,
                     audioMuxerTrack,
                     audioFormat ?: error("Format audio tidak tersedia")
                 )
             }
             onProgress(Progress(processedFrames, durationUs, 100))
-            return outputFile
+            return outputFile ?: error("File hasil ekspor tidak ditemukan")
         } catch (error: Exception) {
             outputFile?.delete()
             throw error
@@ -303,14 +303,6 @@ class MediaCodecVideoPipeline(
             try { decoder?.release() } catch (_: Exception) {}
             extractor.release()
             audioExtractor.release()
-        }
-    }
-
-    private fun awaitEncoderInput(encoder: MediaCodec): Int {
-        while (true) {
-            check(!cancelled.get()) { "Ekspor dibatalkan" }
-            val index = encoderCodec.dequeueInputBuffer(TIMEOUT_US)
-            if (index >= 0) return index
         }
     }
 
@@ -334,7 +326,7 @@ class MediaCodecVideoPipeline(
             info.set(0, size, extractor.sampleTime, 0)
             buffer.position(0)
             buffer.limit(size)
-            outputMuxer.writeSampleData(muxerTrack, buffer, info)
+            muxer.writeSampleData(muxerTrack, buffer, info)
             extractor.advance()
         }
     }
