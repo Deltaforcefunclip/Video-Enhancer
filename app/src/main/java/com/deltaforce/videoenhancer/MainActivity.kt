@@ -3,7 +3,6 @@ package com.deltaforce.videoenhancer
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
@@ -180,7 +179,7 @@ class MainActivity : ComponentActivity() {
             clipToPadding = false
             addView(
                 content,
-                ScrollView.LayoutParams(
+                ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
@@ -203,14 +202,15 @@ class MainActivity : ComponentActivity() {
                     if (videoSize.width <= 0 || videoSize.height <= 0) return
                     val rawRatio = videoSize.width.toFloat() *
                         videoSize.pixelWidthHeightRatio / videoSize.height.toFloat()
-                    previewAspectRatio = if (
+                    val correctedRatio = if (
                         videoSize.unappliedRotationDegrees == 90 ||
                         videoSize.unappliedRotationDegrees == 270
                     ) {
                         1f / rawRatio
                     } else {
                         rawRatio
-                    }.coerceIn(0.25f, 4f)
+                    }
+                    previewAspectRatio = correctedRatio.coerceIn(0.25f, 4f)
                     previewContainer.post { updatePreviewHeight(previewContainer.width) }
                 }
 
