@@ -22,7 +22,6 @@ WORK_DIR = Path("/content/video_enhancer_x4v3_benchmark")
 WEIGHTS_DIR = Path("/content/VideoEnhancer_weights")
 MODEL_URLS = (
     "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
-    "https://huggingface.co/2kpr/Real-ESRGAN/resolve/main/realesr-general-x4v3.pth",
 )
 MODEL_PATH = WEIGHTS_DIR / "realesr-general-x4v3.pth"
 MODEL_MIN_BYTES = 1_000_000
