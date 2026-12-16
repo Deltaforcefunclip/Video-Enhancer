@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
         root.addView(description, matchWidthWrapHeight())
 
         enhanceButton = Button(this).apply {
-            text = "AI AUTO ENHANCE"
+            text = "AUTO ENHANCE"
             isEnabled = false
             setOnClickListener { toggleAutoEnhance() }
         }
@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
         currentPlayer.prepare()
         currentPlayer.playWhenReady = false
         enhanceButton.isEnabled = true
-        enhanceButton.text = "AI AUTO ENHANCE"
+        enhanceButton.text = "AUTO ENHANCE"
         statusView.text = "Video siap • pilih Auto Enhance"
     }
 
@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
             enhanceButton.text = if (isAutoEnhanceEnabled) {
                 "MATIKAN ENHANCEMENT"
             } else {
-                "AI AUTO ENHANCE"
+                "AUTO ENHANCE"
             }
             statusView.text = if (isAutoEnhanceEnabled) {
                 "Preview peningkatan GPU aktif"
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: RuntimeException) {
             isAutoEnhanceEnabled = false
             currentPlayer.setVideoEffects(emptyList())
-            enhanceButton.text = "AI AUTO ENHANCE"
+            enhanceButton.text = "AUTO ENHANCE"
             statusView.text = "Efek GPU gagal diterapkan: ${error.message ?: "error"}"
         }
     }
