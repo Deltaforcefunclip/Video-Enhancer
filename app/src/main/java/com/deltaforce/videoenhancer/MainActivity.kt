@@ -567,6 +567,9 @@ class MainActivity : ComponentActivity() {
                     WorkInfo.State.FAILED -> {
                         cloudButton.isEnabled = true
                         cloudButton.text = "CEK HASIL CLOUD LAGI"
+                        cloudButton.setOnClickListener {
+                            enqueueCloudOutputCheck(originalName)
+                        }
                         val reason = info.outputData.getString(DriveOutputWorker.KEY_ERROR)
                         statusView.text = "Pemeriksaan hasil berhenti: ${reason ?: "coba cek lagi"}"
                     }
