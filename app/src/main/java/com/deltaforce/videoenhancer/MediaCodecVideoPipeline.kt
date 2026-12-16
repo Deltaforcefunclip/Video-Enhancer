@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
- * Synchronous hardware MediaCodec pipeline for CPGA-Net video enhancement.
+ * Synchronous hardware MediaCodec pipeline for VDSR video enhancement.
  *
  * Decoded YUV frames are enhanced on the LiteRT GPU, then queued to a hardware
  * AVC encoder using the decoder's original presentationTimeUs. Audio packets
@@ -24,7 +24,7 @@ import kotlin.math.max
  */
 class MediaCodecVideoPipeline(
     context: Context,
-    private val engine: CpgaNetEngine
+    private val engine: VdsrEngine
 ) {
     private val appContext = context.applicationContext
     private val cancelled = AtomicBoolean(false)
@@ -137,7 +137,7 @@ class MediaCodecVideoPipeline(
                 }
             } else null
 
-            val frameProcessor = CpgaNetFrameProcessor(engine)
+            val frameProcessor = VdsrFrameProcessor(engine)
             val decoderInfo = MediaCodec.BufferInfo()
             val encoderInfo = MediaCodec.BufferInfo()
             var inputEos = false
