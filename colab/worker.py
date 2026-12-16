@@ -112,6 +112,15 @@ def install_model_dependencies() -> None:
         encoding="utf-8",
     )
 
+    # Real-ESRGAN also generates its version.py through setup.py. Since
+    # setup.py is intentionally skipped, create the equivalent metadata module.
+    realesrgan_version_file = realesrgan_dir / "realesrgan" / "version.py"
+    realesrgan_version_file.parent.mkdir(parents=True, exist_ok=True)
+    realesrgan_version_file.write_text(
+        '__version__ = "0.3.0"\\n__gitsha__ = "unknown"\\n',
+        encoding="utf-8",
+    )
+
     # Put the intended checkout first, even if a stale package is installed.
     for source_dir in (str(basicsr_dir), str(realesrgan_dir)):
         if source_dir in sys.path:
