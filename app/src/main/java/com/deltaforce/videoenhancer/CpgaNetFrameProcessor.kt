@@ -19,6 +19,7 @@ class CpgaNetFrameProcessor(
 ) {
     private val inputTensor = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT)
     private val rgbScratch = FloatArray(12)
+    private var enhancedLumaBuffer = ByteArray(0)
     private val outputGain = FloatArray(
         CpgaNetEngine.INPUT_WIDTH * CpgaNetEngine.INPUT_HEIGHT
     )
@@ -66,7 +67,10 @@ class CpgaNetFrameProcessor(
         val enhanced = engine.enhance(inputTensor)
         buildGainMap(inputTensor, enhanced)
 
-        val output = ByteArray(width * height)
+        if (enhancedLumaBuffer.size != width * height) {
+            enhancedLumaBuffer = ByteArray(width * height)
+        }
+        val output = enhancedLumaBuffer
         for (row in 0 until height) {
             val sourceRow = yBase + row * yPlane.rowStride
             for (column in 0 until width) {
@@ -82,6 +86,77 @@ class CpgaNetFrameProcessor(
             }
         }
         return output
+    }
+
+    /**
+     * Processes a decoded frame and writes the result into a writable encoder
+     * input Image. The destination must be YUV_420_888 with matching dimensions.
+     * Luma is enhanced by CPGA-Net; U/V chroma is copied without alteration.
+     */
+    @Synchronized
+    fun enhance(source: Image, destination: Image) {
+        require(destination.format == android.graphics.ImageFormat.YUV_420_888) {
+            "Encoder harus menerima YUV_420_888"
+        }
+        require(source.width == destination.width && source.height == destination.height) {
+            "Ukuran frame decoder dan encoder berbeda"
+        }
+        val enhancedY = enhanceLuma(source)
+        val sourcePlanes = source.planes
+        val destinationPlanes = destination.planes
+        require(sourcePlanes.size >= 3 && destinationPlanes.size >= 3) {
+            "Plane YUV tidak lengkap"
+        }
+        copyPlane(
+            enhancedY, source.width, source.height,
+            destinationPlanes[0]
+        )
+        copyImagePlane(sourcePlanes[1], destinationPlanes[1],
+            (source.width + 1) / 2, (source.height + 1) / 2)
+        copyImagePlane(sourcePlanes[2], destinationPlanes[2],
+            (source.width + 1) / 2, (source.height + 1) / 2)
+    }
+
+    private fun copyPlane(
+        source: ByteArray,
+        width: Int,
+        height: Int,
+        destination: Image.Plane
+    ) {
+        val buffer = destination.buffer
+        val base = buffer.position()
+        for (row in 0 until height) {
+            val rowOffset = base + row * destination.rowStride
+            for (column in 0 until width) {
+                buffer.put(
+                    rowOffset + column * destination.pixelStride,
+                    source[row * width + column]
+                )
+            }
+        }
+    }
+
+    private fun copyImagePlane(
+        source: Image.Plane,
+        destination: Image.Plane,
+        width: Int,
+        height: Int
+    ) {
+        val sourceBuffer = source.buffer.duplicate()
+        val destinationBuffer = destination.buffer
+        val sourceBase = sourceBuffer.position()
+        val destinationBase = destinationBuffer.position()
+        for (row in 0 until height) {
+            val sourceRow = sourceBase + row * source.rowStride
+            val destinationRow = destinationBase + row * destination.rowStride
+            for (column in 0 until width) {
+                val value = sourceBuffer.get(sourceRow + column * source.pixelStride)
+                destinationBuffer.put(
+                    destinationRow + column * destination.pixelStride,
+                    value
+                )
+            }
+        }
     }
 
     private fun buildInputTensor(
