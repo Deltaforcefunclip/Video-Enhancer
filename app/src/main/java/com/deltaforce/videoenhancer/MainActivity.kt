@@ -7,6 +7,8 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -36,6 +38,13 @@ import androidx.work.workDataOf
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
@@ -48,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var previewContainer: FrameLayout
     private lateinit var statusView: TextView
+    private lateinit var cloudStatusView: TextView
     private lateinit var modelButton: Button
     private lateinit var presetButton: Button
     private lateinit var exportButton: Button
@@ -86,6 +96,13 @@ class MainActivity : ComponentActivity() {
     private var activePipeline: MediaCodecVideoPipeline? = null
     private var lastExportUri: Uri? = null
     private val aiExecutor = Executors.newSingleThreadExecutor()
+    private val cloudStatusExecutor = Executors.newSingleThreadExecutor()
+    private val cloudStatusHandler = Handler(Looper.getMainLooper())
+    private val cloudStatusCheckRunning = AtomicBoolean(false)
+    private val cloudStatusPollIntervalMs = 30_000L
+    private val cloudStatusRunnable = object : Runnable {
+        override fun run() { checkCloudStatus() }
+    }
 
     private val videoPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -126,6 +143,15 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
         }
         content.addView(title, matchWidthWrapHeight())
+
+        cloudStatusView = TextView(this).apply {
+            text = "⚪ CLOUD: MEMERIKSA STATUS..."
+            textSize = 13f
+            setTextColor(0xFFB8C0CC.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, dp(7))
+        }
+        content.addView(cloudStatusView, matchWidthWrapHeight())
 
         statusView = TextView(this).apply {
             text = "Pilih video untuk mulai"
@@ -447,6 +473,102 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    private fun startCloudStatusPolling() {
+        if (!::cloudStatusView.isInitialized) return
+        cloudStatusHandler.removeCallbacks(cloudStatusRunnable)
+        cloudStatusView.text = "⚪ CLOUD: MEMERIKSA..."
+        cloudStatusHandler.post(cloudStatusRunnable)
+    }
+
+    private fun stopCloudStatusPolling() {
+        cloudStatusHandler.removeCallbacks(cloudStatusRunnable)
+    }
+
+    private fun checkCloudStatus() {
+        if (!cloudStatusCheckRunning.compareAndSet(false, true)) {
+            cloudStatusHandler.postDelayed(cloudStatusRunnable, cloudStatusPollIntervalMs)
+            return
+        }
+        cloudStatusExecutor.execute {
+            val result = try {
+                readCloudWorkerStatus()
+            } catch (error: Exception) {
+                if (error.message.orEmpty().contains("OTORISASI_DRIVE_REQUIRED")) {
+                    "🔐 CLOUD: IZIN GOOGLE DRIVE DIPERLUKAN" to 0xFFFFC857.toInt()
+                } else {
+                    "⚪ CLOUD: TIDAK DAPAT DIPERIKSA" to 0xFFB8C0CC.toInt()
+                }
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::cloudStatusView.isInitialized) {
+                    cloudStatusView.text = result.first
+                    cloudStatusView.setTextColor(result.second)
+                    cloudStatusCheckRunning.set(false)
+                    cloudStatusHandler.postDelayed(cloudStatusRunnable, cloudStatusPollIntervalMs)
+                } else {
+                    cloudStatusCheckRunning.set(false)
+                }
+            }
+        }
+    }
+
+    private fun readCloudWorkerStatus(): Pair<String, Int> {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive")))
+            .build()
+        val authorization = Tasks.await(Identity.getAuthorizationClient(this).authorize(request))
+        if (authorization.hasResolution()) throw IOException("OTORISASI_DRIVE_REQUIRED")
+        val token = authorization.accessToken?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Token Google Drive tidak tersedia")
+
+        val rootQuery = "name='VideoEnhancer' and mimeType='application/vnd.google-apps.folder' and 'root' in parents and trashed=false"
+        val rootUrl = "https://www.googleapis.com/drive/v3/files?q=" +
+            URLEncoder.encode(rootQuery, "UTF-8") + "&fields=files(id)&pageSize=1"
+        val rootFiles = JSONObject(driveStatusRequest(rootUrl, token)).optJSONArray("files")
+        if (rootFiles == null || rootFiles.length() == 0) {
+            return "🔴 CLOUD: FOLDER DRIVE TIDAK DITEMUKAN" to 0xFFFF6B6B.toInt()
+        }
+        val folderId = rootFiles.getJSONObject(0).getString("id")
+        val statusQuery = "name='worker_status.json' and '" + folderId + "' in parents and trashed=false"
+        val statusUrl = "https://www.googleapis.com/drive/v3/files?q=" +
+            URLEncoder.encode(statusQuery, "UTF-8") + "&fields=files(id)&pageSize=1"
+        val statusFiles = JSONObject(driveStatusRequest(statusUrl, token)).optJSONArray("files")
+        if (statusFiles == null || statusFiles.length() == 0) {
+            return "🔴 CLOUD: WORKER BELUM AKTIF" to 0xFFFF6B6B.toInt()
+        }
+        val fileId = statusFiles.getJSONObject(0).getString("id")
+        val payload = JSONObject(driveStatusRequest(
+            "https://www.googleapis.com/drive/v3/files/" + fileId + "?alt=media", token
+        ))
+        val updatedAt = payload.optLong("updated_at", 0L)
+        val age = (System.currentTimeMillis() / 1000L - updatedAt).coerceAtLeast(0L)
+        if (updatedAt <= 0L || age > 90L || payload.optString("status") != "ACTIVE") {
+            return "🔴 CLOUD: TERPUTUS • heartbeat " + age + "s lalu" to 0xFFFF6B6B.toInt()
+        }
+        val gpu = payload.optString("gpu", "GPU")
+        if (payload.optString("mode") == "PROCESSING") {
+            val name = payload.optString("current_file")
+            val done = payload.optInt("processed_frames", 0)
+            val total = payload.optInt("total_frames", 0)
+            val progress = if (total > 0) " • " + (done * 100 / total).coerceIn(0, 100) + "%" else ""
+            val fileLine = if (name.isNotBlank()) "\n" + name else ""
+            return ("🟡 CLOUD MEMPROSES" + progress + " • " + gpu + fileLine) to 0xFFFFC857.toInt()
+        }
+        return "🟢 CLOUD AKTIF • MENUNGGU VIDEO • " + gpu to 0xFF75D69C.toInt()
+    }
+
+    private fun driveStatusRequest(address: String, token: String): String {
+        val connection = URL(address).openConnection() as HttpURLConnection
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 25_000
+        connection.setRequestProperty("Authorization", "Bearer " + token)
+        val code = connection.responseCode
+        val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader()?.use { it.readText() } ?: ""
+        connection.disconnect()
+        if (code !in 200..299) throw IOException("Google Drive API " + code + ": " + body.take(200))
+        return body
+    }
     private fun requestDriveAuthorization() {
         val uri = selectedVideoUri ?: run {
             statusView.text = "Pilih video terlebih dahulu"
@@ -713,6 +835,16 @@ class MainActivity : ComponentActivity() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    override fun onResume() {
+        super.onResume()
+        startCloudStatusPolling()
+    }
+
+    override fun onPause() {
+        stopCloudStatusPolling()
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         player?.pause()
@@ -726,6 +858,7 @@ class MainActivity : ComponentActivity() {
         aiEngine?.close()
         aiEngine = null
         aiExecutor.shutdown()
+        cloudStatusExecutor.shutdownNow()
         super.onDestroy()
     }
 }
