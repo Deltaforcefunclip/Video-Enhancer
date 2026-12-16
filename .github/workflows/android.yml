@@ -36,15 +36,15 @@ jobs:
       - name: Install Android platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Download CPGA-Net LiteRT model
+      - name: Download VDSR LiteRT FP16 model
         run: |
           mkdir -p app/src/main/assets
           curl --fail --location --retry 3 \
-            "https://huggingface.co/litert-community/CPGA-Net-LowLight-LiteRT/resolve/e917b2aff0eeb3ca05209e69ab9b719f46949a72/cpga_fp16.tflite?download=true" \
-            --output app/src/main/assets/cpga_fp16.tflite
-          MODEL_SIZE=$(wc -c < app/src/main/assets/cpga_fp16.tflite)
-          if [ "$MODEL_SIZE" -lt 80000 ] || [ "$MODEL_SIZE" -gt 120000 ]; then
-            echo "Unexpected CPGA-Net model size: $MODEL_SIZE bytes"
+            "https://huggingface.co/mlboydaisuke/vdsr-litert/resolve/main/vdsr_256_fp16.tflite?download=true" \
+            --output app/src/main/assets/vdsr_256_fp16.tflite
+          MODEL_SIZE=$(wc -c < app/src/main/assets/vdsr_256_fp16.tflite)
+          if [ "$MODEL_SIZE" -lt 1200000 ] || [ "$MODEL_SIZE" -gt 1600000 ]; then
+            echo "Unexpected VDSR model size: $MODEL_SIZE bytes"
             exit 1
           fi
 
