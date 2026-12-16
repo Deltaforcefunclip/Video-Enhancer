@@ -41,8 +41,17 @@ def run(command: list[str], capture: bool = False) -> subprocess.CompletedProces
 
 
 def mount_drive() -> None:
-    from google.colab import drive
-    drive.mount("/content/drive", force_remount=False)
+    # This script is launched with !python in a Colab notebook. A subprocess
+    # has no active IPython kernel, so google.colab.drive.mount() cannot run here.
+    # Mount Drive in a notebook cell first; this process then reuses that mount.
+    if not Path("/content/drive/MyDrive").is_dir():
+        raise RuntimeError(
+            "Google Drive belum ter-mount. Jalankan di cell Colab tersendiri:\\n"
+            "from google.colab import drive\\n"
+            "drive.mount('/content/drive')\\n"
+            "Setelah otorisasi selesai, jalankan ulang benchmark."
+        )
+    print("Google Drive sudah ter-mount; memakai mount yang aktif.")
 
 
 def download_model() -> None:
