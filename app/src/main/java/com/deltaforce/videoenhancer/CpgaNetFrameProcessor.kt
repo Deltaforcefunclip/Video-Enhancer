@@ -1,7 +1,6 @@
 package com.deltaforce.videoenhancer
 
 import android.media.Image
-import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -19,6 +18,7 @@ class CpgaNetFrameProcessor(
     private val engine: CpgaNetEngine
 ) {
     private val inputTensor = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT)
+    private val rgbScratch = FloatArray(12)
     private val outputGain = FloatArray(
         CpgaNetEngine.INPUT_WIDTH * CpgaNetEngine.INPUT_HEIGHT
     )
@@ -113,16 +113,16 @@ class CpgaNetFrameProcessor(
             for (targetX in 0 until targetWidth) {
                 val sourceX = cropLeft +
                     ((targetX + 0.5f) / targetWidth) * cropSize - 0.5f
-                val rgb = sampleRgb(
+                sampleRgb(
                     sourceX, sourceY, width, height,
                     yBuffer, yBase, yRowStride, yPixelStride,
                     uBuffer, uBase, uRowStride, uPixelStride,
                     vBuffer, vBase, vRowStride, vPixelStride
                 )
                 val index = targetY * targetWidth + targetX
-                inputTensor[index] = rgb[0]
-                inputTensor[planeSize + index] = rgb[1]
-                inputTensor[2 * planeSize + index] = rgb[2]
+                inputTensor[index] = rgbScratch[0]
+                inputTensor[planeSize + index] = rgbScratch[1]
+                inputTensor[2 * planeSize + index] = rgbScratch[2]
             }
         }
     }
@@ -144,7 +144,7 @@ class CpgaNetFrameProcessor(
         vBase: Int,
         vRowStride: Int,
         vPixelStride: Int
-    ): FloatArray {
+    ) {
         val x0 = floor(x).toInt().coerceIn(0, width - 1)
         val y0 = floor(y).toInt().coerceIn(0, height - 1)
         val x1 = min(width - 1, x0 + 1)
@@ -152,37 +152,40 @@ class CpgaNetFrameProcessor(
         val fx = (x - floor(x)).coerceIn(0f, 1f)
         val fy = (y - floor(y)).coerceIn(0f, 1f)
 
-        val p00 = readRgb(
-            x0, y0, yBuffer, yBase, yRowStride, yPixelStride,
+        readRgb(
+            x0, y0, 0, yBuffer, yBase, yRowStride, yPixelStride,
             uBuffer, uBase, uRowStride, uPixelStride,
             vBuffer, vBase, vRowStride, vPixelStride
         )
-        val p10 = readRgb(
-            x1, y0, yBuffer, yBase, yRowStride, yPixelStride,
+        readRgb(
+            x1, y0, 3, yBuffer, yBase, yRowStride, yPixelStride,
             uBuffer, uBase, uRowStride, uPixelStride,
             vBuffer, vBase, vRowStride, vPixelStride
         )
-        val p01 = readRgb(
-            x0, y1, yBuffer, yBase, yRowStride, yPixelStride,
+        readRgb(
+            x0, y1, 6, yBuffer, yBase, yRowStride, yPixelStride,
             uBuffer, uBase, uRowStride, uPixelStride,
             vBuffer, vBase, vRowStride, vPixelStride
         )
-        val p11 = readRgb(
-            x1, y1, yBuffer, yBase, yRowStride, yPixelStride,
+        readRgb(
+            x1, y1, 9, yBuffer, yBase, yRowStride, yPixelStride,
             uBuffer, uBase, uRowStride, uPixelStride,
             vBuffer, vBase, vRowStride, vPixelStride
         )
 
-        val result = FloatArray(3)
         for (channel in 0..2) {
-            val top = p00[channel] + (p10[channel] - p00[channel]) * fx
-            val bottom = p01[channel] + (p11[channel] - p01[channel]) * fx
-            result[channel] = (top + (bottom - top) * fy).coerceIn(0f, 1f)
+            val top = rgbScratch[channel] +
+                (rgbScratch[3 + channel] - rgbScratch[channel]) * fx
+            val bottom = rgbScratch[6 + channel] +
+                (rgbScratch[9 + channel] - rgbScratch[6 + channel]) * fx
+            rgbScratch[channel] = (top + (bottom - top) * fy).coerceIn(0f, 1f)
         }
-        return result
     }
 
     private fun readRgb(
+        x: Int,
+        y: Int,
+        targetOffset: Int,
         x: Int,
         y: Int,
         yBuffer: java.nio.ByteBuffer,
@@ -197,7 +200,7 @@ class CpgaNetFrameProcessor(
         vBase: Int,
         vRowStride: Int,
         vPixelStride: Int
-    ): FloatArray {
+    ) {
         val luma = (yBuffer.get(yBase + y * yRowStride + x * yPixelStride)
             .toInt() and 0xFF).toFloat()
         val chromaX = x / 2
@@ -212,11 +215,9 @@ class CpgaNetFrameProcessor(
         val red = (1.164383f * c + 1.596027f * v) / 255f
         val green = (1.164383f * c - 0.391762f * u - 0.812968f * v) / 255f
         val blue = (1.164383f * c + 2.017232f * u) / 255f
-        return floatArrayOf(
-            red.coerceIn(0f, 1f),
-            green.coerceIn(0f, 1f),
-            blue.coerceIn(0f, 1f)
-        )
+        rgbScratch[targetOffset] = red.coerceIn(0f, 1f)
+        rgbScratch[targetOffset + 1] = green.coerceIn(0f, 1f)
+        rgbScratch[targetOffset + 2] = blue.coerceIn(0f, 1f)
     }
 
     private fun buildGainMap(original: FloatArray, enhanced: FloatArray) {
