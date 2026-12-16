@@ -362,9 +362,9 @@ class MainActivity : ComponentActivity() {
                     statusView.text = "Model termuat • sedang menguji inferensi GPU..."
                 }
                 // Warm-up inference verifies model loading, tensor layout and GPU execution.
-                val testInput = FloatArray(VdsrEngine.INPUT_FLOAT_COUNT) { 0.12f }
+                val testInput = FloatArray(VdsrEngine.INPUT_COUNT) { 0.12f }
                 val testOutput = loadedEngine.enhance(testInput)
-                check(testOutput.size == VdsrEngine.INPUT_FLOAT_COUNT)
+                check(testOutput.size == VdsrEngine.INPUT_COUNT)
                 check(testOutput.all { it.isFinite() }) {
                     "Model menghasilkan nilai tidak valid"
                 }
