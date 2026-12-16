@@ -78,19 +78,12 @@ class MediaCodecVideoPipeline(
             extractor.selectTrack(videoTrack)
             val decoderName = findCodec(mime, false)
             decoder = MediaCodec.createByCodecName(decoderName)
-            val decoderFormat = MediaFormat.createVideoFormat(mime, width, height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
-                )
-                if (sourceFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                    setInteger(
-                        MediaFormat.KEY_MAX_INPUT_SIZE,
-                        sourceFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                    )
-                }
-            }
-            decoder.configure(decoderFormat, null, null, 0)
+            // Keep extractor-provided csd-0/csd-1 codec initialization data.
+            sourceFormat.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            )
+            decoder.configure(sourceFormat, null, null, 0)
             decoder.start()
 
             val encoderMime = MediaFormat.MIMETYPE_VIDEO_AVC
@@ -135,9 +128,11 @@ class MediaCodecVideoPipeline(
                 }
             }
             var audioMuxerTrack = -1
-            if (audioTrack >= 0) {
-                audioMuxerTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
-            }
+            val audioFormat = if (audioTrack >= 0) {
+                audioExtractor.getTrackFormat(audioTrack).also {
+                    audioMuxerTrack = muxer.addTrack(it)
+                }
+            } else null
 
             val frameProcessor = CpgaNetFrameProcessor(engine)
             val decoderInfo = MediaCodec.BufferInfo()
@@ -263,7 +258,12 @@ class MediaCodecVideoPipeline(
             check(muxerStarted) { "Encoder tidak menghasilkan format output" }
 
             if (audioTrack >= 0 && audioMuxerTrack >= 0) {
-                copyAudioTrack(audioExtractor, muxer, audioMuxerTrack)
+                copyAudioTrack(
+                    audioExtractor,
+                    muxer,
+                    audioMuxerTrack,
+                    audioFormat ?: error("Format audio tidak tersedia")
+                )
             }
             onProgress(Progress(processedFrames, durationUs, 100))
             return outputFile
@@ -296,15 +296,14 @@ class MediaCodecVideoPipeline(
     private fun copyAudioTrack(
         extractor: MediaExtractor,
         muxer: MediaMuxer,
-        muxerTrack: Int
+        muxerTrack: Int,
+        format: MediaFormat
     ) {
-        val maxInput = extractor.getTrackFormat(extractor.sampleTrackIndex)
-            .let { format ->
-                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                } else 256 * 1024
-            }.coerceAtLeast(256 * 1024)
-        val buffer = ByteBuffer.allocateDirect(maxInput)
+        val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        } else 256 * 1024
+        val safeCapacity = max(maxInput, 256 * 1024)
+        val buffer = ByteBuffer.allocateDirect(safeCapacity)
         val info = MediaCodec.BufferInfo()
         while (true) {
             check(!cancelled.get()) { "Ekspor dibatalkan" }
