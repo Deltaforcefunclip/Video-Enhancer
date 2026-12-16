@@ -154,9 +154,7 @@ def choose_source() -> Path:
 
 
 def main() -> None:
-    import cv2
     import torch
-    from tqdm.auto import tqdm
 
     mount_drive()
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -181,6 +179,10 @@ def main() -> None:
     assert spec and spec.loader
     spec.loader.exec_module(worker)
     worker.install_model_dependencies()
+
+    # Import OpenCV/tqdm after dependency preparation to avoid stale module handles.
+    import cv2
+    from tqdm.auto import tqdm
 
     source = choose_source()
     metadata = probe(source)
