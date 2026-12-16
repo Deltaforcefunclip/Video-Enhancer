@@ -107,15 +107,21 @@ def install_model_dependencies() -> None:
     # small metadata module expected by BasicSR's package initializer.
     version_file = basicsr_dir / "basicsr" / "version.py"
     version_file.parent.mkdir(parents=True, exist_ok=True)
-    if not version_file.exists():
-        version_file.write_text(
-            '__version__ = "1.4.2"\\n__gitsha__ = "unknown"\\n',
-            encoding="utf-8",
-        )
+    version_file.write_text(
+        '__version__ = "1.4.2"\\n__gitsha__ = "unknown"\\n',
+        encoding="utf-8",
+    )
 
+    # Put the intended checkout first, even if a stale package is installed.
     for source_dir in (str(basicsr_dir), str(realesrgan_dir)):
-        if source_dir not in sys.path:
-            sys.path.insert(0, source_dir)
+        if source_dir in sys.path:
+            sys.path.remove(source_dir)
+        sys.path.insert(0, source_dir)
+
+    import importlib
+    importlib.invalidate_caches()
+    print(f"BasicSR version metadata dibuat: {version_file}")
+    print(f"BasicSR source path: {basicsr_dir}")
 
     # Fail here with a useful diagnostic instead of starting a long video job
     # with an incomplete or incompatible Python environment.
