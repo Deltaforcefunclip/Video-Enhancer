@@ -27,6 +27,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.activity.result.IntentSenderRequest
 import androidx.work.Constraints
+import androidx.work.BackoffPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -38,6 +39,7 @@ import com.google.android.gms.common.api.Scope
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 @UnstableApi
@@ -510,15 +512,68 @@ class MainActivity : ComponentActivity() {
                         statusView.text = "Upload ke Drive: $progress%"
                     }
                     WorkInfo.State.SUCCEEDED -> {
-                        cloudButton.isEnabled = true
-                        cloudButton.text = "KIRIM KE CLOUD AI"
-                        statusView.text = "Video berhasil diunggah ke VideoEnhancer/input"
+                        val uploadedName = info.outputData.getString("drive_file_name")
+                        if (uploadedName.isNullOrBlank()) {
+                            cloudButton.isEnabled = true
+                            cloudButton.text = "KIRIM KE CLOUD AI"
+                            statusView.text = "Upload selesai, tetapi nama file tidak terbaca"
+                        } else {
+                            statusView.text = "Upload selesai • menunggu hasil AI dari Colab..."
+                            enqueueCloudOutputCheck(uploadedName)
+                        }
                     }
                     WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
                         cloudButton.isEnabled = true
                         cloudButton.text = "COBA KIRIM ULANG KE CLOUD"
                         val reason = info.outputData.getString(DriveUploadWorker.KEY_ERROR)
                         statusView.text = "Upload gagal: ${reason ?: "periksa koneksi dan izin Drive"}"
+                    }
+                    else -> Unit
+                }
+            }
+    }
+
+    private fun enqueueCloudOutputCheck(originalName: String) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<DriveOutputWorker>()
+            .setInputData(workDataOf(DriveOutputWorker.KEY_ORIGINAL_NAME to originalName))
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
+            .addTag("video-enhancer-cloud-output")
+            .build()
+
+        WorkManager.getInstance(this).enqueue(request)
+        cloudButton.isEnabled = false
+        cloudButton.text = "MENUNGGU HASIL CLOUD AI..."
+        WorkManager.getInstance(this)
+            .getWorkInfoByIdLiveData(request.id)
+            .observe(this) { info ->
+                if (info == null) return@observe
+                when (info.state) {
+                    WorkInfo.State.ENQUEUED -> statusView.text =
+                        "Menunggu hasil AI di Google Drive • pemeriksaan otomatis"
+                    WorkInfo.State.RUNNING -> {
+                        val phase = info.progress.getString(DriveOutputWorker.KEY_STATUS)
+                            ?: "Memeriksa folder output..."
+                        statusView.text = phase
+                    }
+                    WorkInfo.State.SUCCEEDED -> {
+                        cloudButton.isEnabled = true
+                        cloudButton.text = "KIRIM KE CLOUD AI"
+                        statusView.text = "SELESAI • Video AI tersimpan di Movies/VideoEnhancer"
+                    }
+                    WorkInfo.State.FAILED -> {
+                        cloudButton.isEnabled = true
+                        cloudButton.text = "CEK HASIL CLOUD LAGI"
+                        val reason = info.outputData.getString(DriveOutputWorker.KEY_ERROR)
+                        statusView.text = "Pemeriksaan hasil berhenti: ${reason ?: "coba cek lagi"}"
+                    }
+                    WorkInfo.State.CANCELLED -> {
+                        cloudButton.isEnabled = true
+                        cloudButton.text = "KIRIM KE CLOUD AI"
+                        statusView.text = "Pemeriksaan hasil dibatalkan"
                     }
                     else -> Unit
                 }
