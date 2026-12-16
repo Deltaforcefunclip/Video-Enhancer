@@ -77,15 +77,40 @@ def check_runtime() -> None:
 
 
 def install_model_dependencies() -> None:
-    """Install inference dependencies without replacing Colab's CUDA PyTorch."""
-    marker = Path("/content/.video_enhancer_deps_ready")
-    if marker.exists():
-        return
+    """Prepare upstream source trees without running their fragile setup.py installers.
+
+    Colab currently uses Python 3.13. BasicSR 1.4.2's legacy setup.py fails
+    during package metadata generation on Python 3.13. Importing the upstream
+    source trees directly avoids that packaging failure and does not replace
+    the CUDA-enabled torch/torchvision already installed by Colab.
+    """
+    basicsr_dir = Path("/content/BasicSR")
+    realesrgan_dir = Path("/content/Real-ESRGAN")
+
+    if not basicsr_dir.exists():
+        run(["git", "clone", "--depth", "1",
+             "https://github.com/XPixelGroup/BasicSR.git", str(basicsr_dir)])
+    if not realesrgan_dir.exists():
+        run(["git", "clone", "--depth", "1",
+             "https://github.com/xinntao/Real-ESRGAN.git", str(realesrgan_dir)])
+
+    # Install only supporting libraries. --no-deps prevents pip from changing
+    # Colab's preinstalled torch, torchvision, CUDA, or NumPy stack.
     run([
-        sys.executable, "-m", "pip", "install", "--quiet",
-        "basicsr==1.4.2", "realesrgan==0.3.0", "opencv-python-headless",
+        sys.executable, "-m", "pip", "install", "--quiet", "--no-deps",
+        "addict", "future", "lmdb", "opencv-python-headless", "Pillow",
+        "PyYAML", "requests", "scikit-image", "scipy", "tqdm", "yapf",
     ])
-    marker.touch()
+
+    for source_dir in (str(basicsr_dir), str(realesrgan_dir)):
+        if source_dir not in sys.path:
+            sys.path.insert(0, source_dir)
+
+    # Fail here with a useful diagnostic instead of starting a long video job
+    # with an incomplete or incompatible Python environment.
+    import basicsr  # noqa: F401
+    import realesrgan  # noqa: F401
+    print("BasicSR dan Real-ESRGAN source berhasil dimuat tanpa instalasi setup.py.")
 
 
 def load_upsampler():
