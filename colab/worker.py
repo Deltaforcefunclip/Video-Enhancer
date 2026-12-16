@@ -53,11 +53,31 @@ def run(command: list[str], *, capture: bool = False) -> subprocess.CompletedPro
 
 
 def mount_drive() -> None:
+    # Drive wajib di-mount oleh notebook dari kernel Colab terlebih dahulu.
+    # Worker juga boleh dijalankan sebagai proses Python terpisah setelah mount;
+    # proses tersebut cukup memakai filesystem Drive yang sudah terhubung.
+    drive_root = Path("/content/drive")
+    my_drive = drive_root / "MyDrive"
+    if my_drive.is_dir():
+        print("Google Drive sudah terhubung; lewati drive.mount().")
+        return
+
     try:
         from google.colab import drive
-    except ImportError as exc:
-        raise RuntimeError("Jalankan worker ini dari Google Colab.") from exc
-    drive.mount("/content/drive", force_remount=False)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            "Google Drive belum ter-mount. Jalankan notebook Run_Worker_Colab "
+            "dan lakukan drive.mount() dari sel notebook terlebih dahulu."
+        ) from exc
+
+    # Jangan panggil drive.mount dari proses non-kernel (mis. !python worker.py).
+    try:
+        drive.mount(str(drive_root), force_remount=False)
+    except AttributeError as exc:
+        raise RuntimeError(
+            "drive.mount() harus dijalankan dari kernel notebook Colab. "
+            "Buka Run_Worker_Colab.ipynb dan jalankan sel utamanya."
+        ) from exc
 
 
 def prepare_folders() -> None:
