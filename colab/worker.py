@@ -117,7 +117,7 @@ def install_model_dependencies() -> None:
     realesrgan_version_file = realesrgan_dir / "realesrgan" / "version.py"
     realesrgan_version_file.parent.mkdir(parents=True, exist_ok=True)
     realesrgan_version_file.write_text(
-        '__version__ = "0.3.0"\\n__gitsha__ = "unknown"\\n',
+        '__version__ = "0.3.0"\n__gitsha__ = "unknown"\n',
         encoding="utf-8",
     )
 
