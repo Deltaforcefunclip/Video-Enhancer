@@ -32,7 +32,8 @@ MODEL_URL = (
 )
 MODEL_PATH = WEIGHTS_DIR / "RealESRGAN_x2plus.pth"
 POLL_SECONDS = 20
-TILE_SIZE = 256
+TILE_SIZE = 512
+FALLBACK_TILE_SIZE = 256
 OUTPUT_PREFIX = "AI_Enhanced_"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 
@@ -182,7 +183,7 @@ def load_upsampler():
         half=torch.cuda.is_available(),
         gpu_id=0,
     )
-    print("Model Real-ESRGAN x2 siap (GPU FP16, tile 256).")
+    print(f"Model Real-ESRGAN x2 siap (GPU FP16, tile awal {TILE_SIZE}, fallback {FALLBACK_TILE_SIZE}).")
     return upsampler
 
 
@@ -228,19 +229,57 @@ def enhance_frames(source: Path, frame_dir: Path, output_frames: Path, upsampler
     if not frames:
         raise RuntimeError("FFmpeg tidak berhasil mengekstrak frame.")
 
-    for index, frame_path in enumerate(tqdm(frames, desc=f"Enhance {source.name}")):
+    import torch
+
+    # CuDNN autotuning can improve repeated inference for fixed video dimensions.
+    torch.backends.cudnn.benchmark = True
+    started = time.time()
+    progress = tqdm(frames, desc=f"Enhance {source.name}", unit="frame")
+
+    for index, frame_path in enumerate(progress):
         image = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError(f"Frame rusak/tidak dapat dibaca: {frame_path.name}")
-        enhanced, _ = upsampler.enhance(image, outscale=2)
+
+        # Start with larger tiles to reduce tile count. If the T4 runs out of
+        # memory, retry this frame once with the conservative 256px tile.
+        upsampler.tile_size = TILE_SIZE
+        try:
+            with torch.inference_mode():
+                enhanced, _ = upsampler.enhance(image, outscale=2)
+        except RuntimeError as exc:
+            is_cuda_oom = "out of memory" in str(exc).lower() or (
+                "cuda" in str(exc).lower() and "memory" in str(exc).lower()
+            )
+            if not is_cuda_oom:
+                raise
+            print(
+                f"\nVRAM tidak cukup pada tile {TILE_SIZE}; "
+                f"mengulang frame {index + 1} dengan tile {FALLBACK_TILE_SIZE}."
+            )
+            torch.cuda.empty_cache()
+            upsampler.tile_size = FALLBACK_TILE_SIZE
+            with torch.inference_mode():
+                enhanced, _ = upsampler.enhance(image, outscale=2)
+
         destination = output_frames / frame_path.name
         if not cv2.imwrite(
             str(destination), enhanced,
             [cv2.IMWRITE_PNG_COMPRESSION, 1],
         ):
             raise RuntimeError(f"Gagal menyimpan frame: {destination.name}")
-        if (index + 1) % 100 == 0:
-            print(f"Frame selesai: {index + 1}/{len(frames)}")
+
+        elapsed = max(time.time() - started, 0.001)
+        completed = index + 1
+        progress.set_postfix(
+            fps=f"{completed / elapsed:.2f}",
+            elapsed=f"{elapsed:.0f}s",
+        )
+        if completed % 25 == 0 or completed == len(frames):
+            print(
+                f"Frame selesai: {completed}/{len(frames)} | "
+                f"rata-rata {completed / elapsed:.2f} frame/detik"
+            )
 
     return len(frames)
 
