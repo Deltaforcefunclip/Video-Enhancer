@@ -1,6 +1,10 @@
 package com.deltaforce.videoenhancer
 
+import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -20,6 +24,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -30,6 +36,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var previewContainer: FrameLayout
     private lateinit var statusView: TextView
     private lateinit var modelButton: Button
+    private lateinit var presetButton: Button
+    private lateinit var exportButton: Button
+    private lateinit var cancelButton: Button
     private lateinit var playPauseButton: Button
     private lateinit var aiProgressBar: ProgressBar
     private lateinit var aiProgressLabel: TextView
@@ -38,6 +47,10 @@ class MainActivity : ComponentActivity() {
     private var previewAspectRatio = 16f / 9f
     private var aiEngine: CpgaNetEngine? = null
     private var isModelLoading = false
+    private var isExporting = false
+    private var presetSelected = true
+    private var activePipeline: MediaCodecVideoPipeline? = null
+    private var lastExportUri: Uri? = null
     private val aiExecutor = Executors.newSingleThreadExecutor()
 
     private val videoPicker = registerForActivityResult(
@@ -53,7 +66,9 @@ class MainActivity : ComponentActivity() {
                 // Some document providers grant temporary access only.
             }
             selectedVideoUri = uri
+            lastExportUri = null
             playVideo(uri)
+            updateExportAvailability()
         }
     }
 
@@ -172,6 +187,37 @@ class MainActivity : ComponentActivity() {
             ).apply { topMargin = dp(4) }
         )
 
+        presetButton = Button(this).apply {
+            text = "✓ AI LOW-LIGHT & CLARITY • CPGA-Net"
+            isAllCaps = false
+            setOnClickListener {
+                presetSelected = !presetSelected
+                text = if (presetSelected) "✓ AI LOW-LIGHT & CLARITY • CPGA-Net"
+                    else "PILIH PRESET AI LOW-LIGHT"
+                updateExportAvailability()
+            }
+        }
+        content.addView(presetButton, matchWidthWrapHeight())
+
+        exportButton = Button(this).apply {
+            text = "3 • EXPORT MP4"
+            isEnabled = false
+            setOnClickListener { startExport() }
+        }
+        content.addView(exportButton, matchWidthWrapHeight())
+
+        cancelButton = Button(this).apply {
+            text = "BATALKAN EKSPOR"
+            visibility = View.GONE
+            setOnClickListener {
+                activePipeline?.cancel()
+                isEnabled = false
+                text = "MEMBATALKAN..."
+                statusView.text = "Permintaan pembatalan dikirim..."
+            }
+        }
+        content.addView(cancelButton, matchWidthWrapHeight())
+
         aiProgressLabel = TextView(this).apply {
             text = "PROGRES PERSIAPAN MODEL AI"
             textSize = 11f
@@ -288,11 +334,8 @@ class MainActivity : ComponentActivity() {
         playPauseButton.isEnabled = true
         updatePlayPauseButton(false)
         modelButton.isEnabled = true
-        statusView.text = if (aiEngine == null) {
-            "Video siap • uji kesiapan model AI"
-        } else {
-            "Video siap • model AI GPU sudah dimuat"
-        }
+        statusView.text = if (aiEngine == null) "Video dipilih • aktifkan model AI" else "Video siap • CPGA-Net GPU aktif"
+        updateExportAvailability()
     }
 
     private fun loadAndTestAiModel() {
@@ -335,8 +378,8 @@ class MainActivity : ComponentActivity() {
                     aiProgressBar.visibility = View.GONE
                     aiProgressLabel.text = "SELESAI • Model siap digunakan"
                     aiProgressLabel.visibility = View.VISIBLE
-                    statusView.text =
-                        "CPGA-Net aktif • inferensi GPU berhasil • pemrosesan video belum tersedia"
+                    statusView.text = "CPGA-Net aktif • pilih preset AI lalu ekspor MP4"
+                    updateExportAvailability()
                 }
             } catch (error: Exception) {
                 loadedEngine?.close()
@@ -354,6 +397,128 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private fun updateExportAvailability() {
+        if (!::exportButton.isInitialized || isExporting) return
+        exportButton.isEnabled = selectedVideoUri != null && aiEngine != null && presetSelected
+    }
+
+    private fun startExport() {
+        val inputUri = selectedVideoUri ?: return
+        val engine = aiEngine ?: return
+        if (!presetSelected || isExporting || isModelLoading) return
+
+        isExporting = true
+        exportButton.isEnabled = false
+        exportButton.text = "SEDANG MEMPROSES VIDEO..."
+        modelButton.isEnabled = false
+        presetButton.isEnabled = false
+        cancelButton.visibility = View.VISIBLE
+        cancelButton.isEnabled = true
+        aiProgressLabel.visibility = View.VISIBLE
+        aiProgressLabel.text = "Menyiapkan decoder, AI GPU, dan encoder..."
+        aiProgressBar.visibility = View.VISIBLE
+        aiProgressBar.isIndeterminate = true
+        statusView.text = "Ekspor AI dimulai • proses berjalan di latar belakang"
+
+        aiExecutor.execute {
+            var outputFile: File? = null
+            var outputUri: Uri? = null
+            var failure: Exception? = null
+            val pipeline = MediaCodecVideoPipeline(this, engine)
+            activePipeline = pipeline
+            try {
+                outputFile = pipeline.export(inputUri) { progress ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            aiProgressBar.isIndeterminate = false
+                            aiProgressBar.progress = progress.percent
+                            aiProgressLabel.text = "Memproses ${progress.processedFrames} frame • ${progress.percent}%"
+                            statusView.text = "AI sedang meningkatkan pencahayaan video..."
+                        }
+                    }
+                }
+                outputUri = publishVideo(outputFile)
+            } catch (error: Exception) {
+                failure = error
+            } finally {
+                activePipeline = null
+            }
+
+            runOnUiThread {
+                isExporting = false
+                modelButton.isEnabled = true
+                presetButton.isEnabled = true
+                cancelButton.visibility = View.GONE
+                cancelButton.isEnabled = true
+                aiProgressBar.visibility = View.GONE
+                if (failure == null && outputUri != null) {
+                    lastExportUri = outputUri
+                    exportButton.text = "BUKA HASIL VIDEO"
+                    exportButton.isEnabled = true
+                    exportButton.setOnClickListener { openExportedVideo() }
+                    aiProgressLabel.text = "SELESAI • MP4 tersimpan di Movies/VideoEnhancer"
+                    statusView.text = "Video berhasil diproses dengan CPGA-Net"
+                } else {
+                    exportButton.text = "3 • COBA EXPORT LAGI"
+                    exportButton.setOnClickListener { startExport() }
+                    updateExportAvailability()
+                    val message = failure?.message ?: "Gagal menyimpan MP4"
+                    aiProgressLabel.text = if (message.contains("dibatalkan", true)) "EKSPOR DIBATALKAN" else "EKSPOR GAGAL"
+                    statusView.text = message
+                    outputFile?.delete()
+                }
+                aiProgressLabel.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun publishVideo(source: File): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "AI_Enhanced_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VideoEnhancer")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val destination = contentResolver.insert(collection, values)
+            ?: error("Tidak dapat membuat file di galeri")
+        try {
+            val stream = contentResolver.openOutputStream(destination, "w")
+                ?: error("Tidak dapat membuka file hasil di galeri")
+            stream.use { output ->
+                FileInputStream(source).use { input -> input.copyTo(output) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                contentResolver.update(destination, ready, null, null)
+            }
+            source.delete()
+            return destination
+        } catch (error: Exception) {
+            contentResolver.delete(destination, null, null)
+            throw error
+        }
+    }
+
+    private fun openExportedVideo() {
+        val uri = lastExportUri ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: Exception) {
+            statusView.text = "Hasil sudah tersimpan di galeri"
+        }
+    }
+
     private fun matchWidthWrapHeight() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -368,6 +533,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        activePipeline?.cancel()
         playerView.player = null
         player?.release()
         player = null
