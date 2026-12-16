@@ -108,7 +108,7 @@ def install_model_dependencies() -> None:
     version_file = basicsr_dir / "basicsr" / "version.py"
     version_file.parent.mkdir(parents=True, exist_ok=True)
     version_file.write_text(
-        '__version__ = "1.4.2"\\n__gitsha__ = "unknown"\\n',
+        '__version__ = "1.4.2"\n__gitsha__ = "unknown"\n',
         encoding="utf-8",
     )
 
