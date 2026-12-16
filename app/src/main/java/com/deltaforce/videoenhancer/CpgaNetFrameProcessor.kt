@@ -118,10 +118,21 @@ class CpgaNetFrameProcessor(
             enhancedY, source.width, source.height,
             destinationPlanes[0]
         )
-        copyImagePlane(sourcePlanes[1], destinationPlanes[1],
-            (source.width + 1) / 2, (source.height + 1) / 2)
-        copyImagePlane(sourcePlanes[2], destinationPlanes[2],
-            (source.width + 1) / 2, (source.height + 1) / 2)
+        val cropSize = min(source.width, source.height).toFloat()
+        val cropLeft = (source.width - cropSize) * 0.5f
+        val cropTop = (source.height - cropSize) * 0.5f
+        val chromaWidth = (source.width + 1) / 2
+        val chromaHeight = (source.height + 1) / 2
+        copyEnhancedChroma(
+            sourcePlanes[1], destinationPlanes[1],
+            chromaWidth, chromaHeight, source.width,
+            cropLeft, cropTop, cropSize
+        )
+        copyEnhancedChroma(
+            sourcePlanes[2], destinationPlanes[2],
+            chromaWidth, chromaHeight, source.width,
+            cropLeft, cropTop, cropSize
+        )
     }
 
     private fun copyPlane(
@@ -138,6 +149,52 @@ class CpgaNetFrameProcessor(
                 buffer.put(
                     rowOffset + column * destination.pixelStride,
                     source[row * width + column]
+                )
+            }
+        }
+    }
+
+    /**
+     * CPGA-Net raises luma in dark regions. Keeping chroma completely unchanged
+     * makes the same color signal represent a smaller fraction of the brighter
+     * pixel, which is perceived as washed-out / desaturated video. Scale Cb/Cr
+     * around neutral by the local luma gain so original color intensity tracks
+     * the automatic exposure correction without introducing a fixed color filter.
+     */
+    private fun copyEnhancedChroma(
+        source: Image.Plane,
+        destination: Image.Plane,
+        width: Int,
+        height: Int,
+        lumaWidth: Int,
+        cropLeft: Float,
+        cropTop: Float,
+        cropSize: Float
+    ) {
+        val sourceBuffer = source.buffer.duplicate()
+        val destinationBuffer = destination.buffer
+        val sourceBase = sourceBuffer.position()
+        val destinationBase = destinationBuffer.position()
+        for (row in 0 until height) {
+            val sourceRow = sourceBase + row * source.rowStride
+            val destinationRow = destinationBase + row * destination.rowStride
+            for (column in 0 until width) {
+                val lumaX = (column * 2 + 0.5f).coerceAtMost((lumaWidth - 1).toFloat())
+                val lumaY = (row * 2 + 0.5f).coerceAtMost((enhancedLumaBuffer.size / lumaWidth - 1).toFloat())
+                val mapX = ((lumaX - cropLeft) / cropSize) *
+                    (CpgaNetEngine.INPUT_WIDTH - 1)
+                val mapY = ((lumaY - cropTop) / cropSize) *
+                    (CpgaNetEngine.INPUT_HEIGHT - 1)
+                val gain = sampleGain(
+                    mapX.coerceIn(0f, (CpgaNetEngine.INPUT_WIDTH - 1).toFloat()),
+                    mapY.coerceIn(0f, (CpgaNetEngine.INPUT_HEIGHT - 1).toFloat())
+                ).coerceIn(0.75f, 1.65f)
+                val offset = column * source.pixelStride
+                val original = (sourceBuffer.get(sourceRow + offset).toInt() and 0xFF)
+                val adjusted = 128f + (original - 128f) * gain
+                destinationBuffer.put(
+                    destinationRow + column * destination.pixelStride,
+                    adjusted.toInt().coerceIn(16, 240).toByte()
                 )
             }
         }
