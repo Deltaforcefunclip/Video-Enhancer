@@ -428,7 +428,7 @@ class MainActivity : ComponentActivity() {
             val pipeline = MediaCodecVideoPipeline(this, engine)
             activePipeline = pipeline
             try {
-                outputFile = pipeline.export(inputUri) { progress ->
+                val completedFile = pipeline.export(inputUri) { progress ->
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             aiProgressBar.isIndeterminate = false
@@ -438,7 +438,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                outputUri = publishVideo(outputFile)
+                outputFile = completedFile
+                outputUri = publishVideo(completedFile)
             } catch (error: Exception) {
                 failure = error
             } finally {
