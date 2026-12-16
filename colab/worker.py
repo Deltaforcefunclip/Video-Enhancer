@@ -261,7 +261,7 @@ def process_video(source: Path, upsampler) -> None:
         verify_output(job_path, temp_output, metadata["duration"])
 
         # Publish only after the complete MP4 passes validation.
-        temp_output.replace(output)
+        shutil.move(str(temp_output), str(output))
         job_path.unlink()
         write_job_log(
             source.name,
