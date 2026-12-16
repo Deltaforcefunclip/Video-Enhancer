@@ -6,7 +6,6 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,11 +23,10 @@ class MainActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
     private lateinit var statusView: TextView
+    private lateinit var enhanceButton: Button
 
-    private var brightness = 0
-    private var contrast = 0
-    private var saturation = 0
     private var selectedVideoUri: Uri? = null
+    private var isAutoEnhanceEnabled = false
 
     private val videoPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -40,9 +38,10 @@ class MainActivity : ComponentActivity() {
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // The provider may grant only temporary access.
+                // Some document providers grant temporary access only.
             }
             selectedVideoUri = uri
+            isAutoEnhanceEnabled = false
             playVideo(uri)
         }
     }
@@ -56,7 +55,7 @@ class MainActivity : ComponentActivity() {
     private fun buildScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 20, 16, 14)
+            setPadding(dp(16), dp(20), dp(16), dp(14))
             setBackgroundColor(0xFF101216.toInt())
         }
 
@@ -73,7 +72,7 @@ class MainActivity : ComponentActivity() {
             textSize = 13f
             setTextColor(0xFFB8C0CC.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 8)
+            setPadding(0, dp(8), 0, dp(8))
         }
         root.addView(statusView, matchWidthWrapHeight())
 
@@ -94,116 +93,48 @@ class MainActivity : ComponentActivity() {
                 0,
                 1f
             ).apply {
-                topMargin = 10
-                bottomMargin = 8
+                topMargin = dp(10)
+                bottomMargin = dp(10)
             }
         )
 
-        val controlsTitle = TextView(this).apply {
-            text = "PENINGKATAN GPU • PREVIEW LANGSUNG"
-            textSize = 12f
+        val description = TextView(this).apply {
+            text = "PENINGKATAN OTOMATIS"
+            textSize = 13f
             setTextColor(0xFF75D69C.toInt())
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(2, 4, 2, 2)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(4))
         }
-        root.addView(controlsTitle, matchWidthWrapHeight())
+        root.addView(description, matchWidthWrapHeight())
 
-        addAdjustmentControl(root, "Pencahayaan", brightness) {
-            brightness = it
-            applyEffectsIfReady()
-        }
-        addAdjustmentControl(root, "Kontras", contrast) {
-            contrast = it
-            applyEffectsIfReady()
-        }
-        addAdjustmentControl(root, "Saturasi", saturation) {
-            saturation = it
-            applyEffectsIfReady()
-        }
-
-        val resetButton = Button(this).apply {
-            text = "RESET PENYESUAIAN"
-            setOnClickListener { resetAdjustments() }
+        enhanceButton = Button(this).apply {
+            text = "AI AUTO ENHANCE"
+            isEnabled = false
+            setOnClickListener { toggleAutoEnhance() }
         }
         root.addView(
-            resetButton,
+            enhanceButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 2 }
+            ).apply { topMargin = dp(4) }
         )
 
+        val note = TextView(this).apply {
+            text = "Satu ketukan untuk menerapkan peningkatan visual otomatis."
+            textSize = 11f
+            setTextColor(0xFF8993A2.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, 0)
+        }
+        root.addView(note, matchWidthWrapHeight())
+
         setContentView(root)
-    }
-
-    private fun addAdjustmentControl(
-        parent: LinearLayout,
-        label: String,
-        initial: Int,
-        onChanged: (Int) -> Unit
-    ) {
-        val min = -30
-        val max = 30
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val valueView = TextView(this).apply {
-            text = "$label  ${formatValue(initial)}"
-            textSize = 12f
-            setTextColor(0xFFE7EAF0.toInt())
-            minWidth = dp(112)
-        }
-        row.addView(valueView)
-
-        val seekBar = SeekBar(this).apply {
-            this.max = max - min
-            progress = initial - min
-            contentDescription = label
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                private var pendingValue = initial
-
-                override fun onProgressChanged(
-                    seekBar: SeekBar?,
-                    progress: Int,
-                    fromUser: Boolean
-                ) {
-                    pendingValue = progress + min
-                    valueView.text = "$label  ${formatValue(pendingValue)}"
-                }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    onChanged(pendingValue)
-                }
-            })
-        }
-        row.addView(seekBar, LinearLayout.LayoutParams(0, dp(34), 1f))
-        parent.addView(row, matchWidthWrapHeight())
-    }
-
-    private fun formatValue(value: Int): String =
-        if (value > 0) "+$value" else value.toString()
-
-    private fun resetAdjustments() {
-        brightness = 0
-        contrast = 0
-        saturation = 0
-        playerView.player = null
-        buildScreen()
-        playerView.player = player
-        selectedVideoUri?.let {
-            statusView.text = "Video siap • penyesuaian direset"
-            applyEffectsIfReady()
-        }
     }
 
     private fun initializePlayer() {
         player = ExoPlayer.Builder(this).build().also { exoPlayer ->
             playerView.player = exoPlayer
-            // Configure the GL effect pipeline before the first media item is prepared.
             exoPlayer.setVideoEffects(emptyList())
         }
     }
@@ -211,47 +142,55 @@ class MainActivity : ComponentActivity() {
     private fun playVideo(uri: Uri) {
         val currentPlayer = player ?: return
         currentPlayer.pause()
-        currentPlayer.setVideoEffects(createGpuEffects())
+        currentPlayer.setVideoEffects(emptyList())
         currentPlayer.setMediaItem(MediaItem.fromUri(uri))
         currentPlayer.prepare()
         currentPlayer.playWhenReady = false
-        statusView.text = "Video siap • efek GPU aktif"
+        enhanceButton.isEnabled = true
+        enhanceButton.text = "AI AUTO ENHANCE"
+        statusView.text = "Video siap • pilih Auto Enhance"
     }
 
-    private fun createGpuEffects(): List<Effect> {
-        val effects = ArrayList<Effect>(3)
-
-        if (brightness != 0) {
-            effects += Brightness(brightness / 100f)
-        }
-        if (contrast != 0) {
-            effects += Contrast(contrast / 100f)
-        }
-        if (saturation != 0) {
-            effects += HslAdjustment.Builder()
-                .adjustSaturation(saturation.toFloat())
-                .build()
-        }
-        return effects
-    }
-
-    private fun applyEffectsIfReady() {
+    private fun toggleAutoEnhance() {
         val currentPlayer = player ?: return
         if (currentPlayer.currentMediaItem == null) return
 
+        isAutoEnhanceEnabled = !isAutoEnhanceEnabled
         try {
-            currentPlayer.setVideoEffects(createGpuEffects())
-            statusView.text = if (
-                brightness == 0 && contrast == 0 && saturation == 0
-            ) {
-                "Video siap • efek GPU netral"
+            currentPlayer.setVideoEffects(
+                if (isAutoEnhanceEnabled) createAutomaticGpuEffects() else emptyList()
+            )
+            enhanceButton.text = if (isAutoEnhanceEnabled) {
+                "MATIKAN ENHANCEMENT"
             } else {
-                "Preview GPU diperbarui"
+                "AI AUTO ENHANCE"
+            }
+            statusView.text = if (isAutoEnhanceEnabled) {
+                "Preview peningkatan GPU aktif"
+            } else {
+                "Preview asli ditampilkan"
             }
         } catch (error: RuntimeException) {
-            statusView.text = "Gagal memperbarui efek: ${error.message ?: "GPU"}"
+            isAutoEnhanceEnabled = false
+            currentPlayer.setVideoEffects(emptyList())
+            enhanceButton.text = "AI AUTO ENHANCE"
+            statusView.text = "Efek GPU gagal diterapkan: ${error.message ?: "error"}"
         }
     }
+
+    /*
+     * Automatic GPU baseline preset.
+     * This is a fixed, non-interactive enhancement profile, not yet an
+     * AI inference model. The mobile AI model will be integrated in the
+     * next processing stage after the video export pipeline is ready.
+     */
+    private fun createAutomaticGpuEffects(): List<Effect> = listOf(
+        Brightness(0.035f),
+        Contrast(0.12f),
+        HslAdjustment.Builder()
+            .adjustSaturation(7f)
+            .build()
+    )
 
     private fun matchWidthWrapHeight() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
