@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
 
     private var selectedVideoUri: Uri? = null
     private var previewAspectRatio = 16f / 9f
-    private var aiEngine: CpgaNetEngine? = null
+    private var aiEngine: VdsrEngine? = null
     private var isModelLoading = false
     private var isExporting = false
     private var presetSelected = true
@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val description = TextView(this).apply {
-            text = "MODEL AI • LOW-LIGHT ENHANCEMENT"
+            text = "MODEL AI • TEXTURE & EDGE RECONSTRUCTION"
             textSize = 13f
             setTextColor(0xFF75D69C.toInt())
             gravity = Gravity.CENTER
@@ -188,12 +188,12 @@ class MainActivity : ComponentActivity() {
         )
 
         presetButton = Button(this).apply {
-            text = "✓ AI LOW-LIGHT & CLARITY • CPGA-Net"
+            text = "✓ AI TEXTURE & EDGE • VDSR"
             isAllCaps = false
             setOnClickListener {
                 presetSelected = !presetSelected
-                text = if (presetSelected) "✓ AI LOW-LIGHT & CLARITY • CPGA-Net"
-                    else "PILIH PRESET AI LOW-LIGHT"
+                text = if (presetSelected) "✓ AI TEXTURE & EDGE • VDSR"
+                    else "PILIH PRESET AI TEXTURE & EDGE"
                 updateExportAvailability()
             }
         }
@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val note = TextView(this).apply {
-            text = "CPGA-Net • LiteRT FP16 • inferensi lokal di perangkat"
+            text = "VDSR • LiteRT FP16 • inferensi lokal di perangkat"
             textSize = 11f
             setTextColor(0xFF8993A2.toInt())
             gravity = Gravity.CENTER
@@ -334,13 +334,13 @@ class MainActivity : ComponentActivity() {
         playPauseButton.isEnabled = true
         updatePlayPauseButton(false)
         modelButton.isEnabled = true
-        statusView.text = if (aiEngine == null) "Video dipilih • aktifkan model AI" else "Video siap • CPGA-Net GPU aktif"
+        statusView.text = if (aiEngine == null) "Video dipilih • aktifkan model AI" else "Video siap • VDSR GPU aktif"
         updateExportAvailability()
     }
 
     private fun loadAndTestAiModel() {
         if (aiEngine != null) {
-            statusView.text = "Model CPGA-Net sudah aktif • GPU"
+            statusView.text = "Model VDSR sudah aktif • GPU"
             return
         }
         if (isModelLoading) return
@@ -351,20 +351,20 @@ class MainActivity : ComponentActivity() {
         aiProgressLabel.visibility = View.VISIBLE
         aiProgressBar.visibility = View.VISIBLE
         aiProgressLabel.text = "1/2 • Memuat model dan menyiapkan runtime GPU"
-        statusView.text = "Menyiapkan CPGA-Net LiteRT..."
+        statusView.text = "Menyiapkan VDSR LiteRT..."
 
         aiExecutor.execute {
-            var loadedEngine: CpgaNetEngine? = null
+            var loadedEngine: VdsrEngine? = null
             try {
-                loadedEngine = CpgaNetEngine.create(this)
+                loadedEngine = VdsrEngine.create(this)
                 runOnUiThread {
                     aiProgressLabel.text = "2/2 • Menjalankan inferensi uji pada GPU"
                     statusView.text = "Model termuat • sedang menguji inferensi GPU..."
                 }
                 // Warm-up inference verifies model loading, tensor layout and GPU execution.
-                val testInput = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT) { 0.12f }
+                val testInput = FloatArray(VdsrEngine.INPUT_FLOAT_COUNT) { 0.12f }
                 val testOutput = loadedEngine.enhance(testInput)
-                check(testOutput.size == CpgaNetEngine.INPUT_FLOAT_COUNT)
+                check(testOutput.size == VdsrEngine.INPUT_FLOAT_COUNT)
                 check(testOutput.all { it.isFinite() }) {
                     "Model menghasilkan nilai tidak valid"
                 }
@@ -378,7 +378,7 @@ class MainActivity : ComponentActivity() {
                     aiProgressBar.visibility = View.GONE
                     aiProgressLabel.text = "SELESAI • Model siap digunakan"
                     aiProgressLabel.visibility = View.VISIBLE
-                    statusView.text = "CPGA-Net aktif • pilih preset AI lalu ekspor MP4"
+                    statusView.text = "VDSR aktif • pilih preset AI lalu ekspor MP4"
                     updateExportAvailability()
                 }
             } catch (error: Exception) {
@@ -434,7 +434,7 @@ class MainActivity : ComponentActivity() {
                             aiProgressBar.isIndeterminate = false
                             aiProgressBar.progress = progress.percent
                             aiProgressLabel.text = "Memproses ${progress.processedFrames} frame • ${progress.percent}%"
-                            statusView.text = "AI sedang meningkatkan pencahayaan video..."
+                            statusView.text = "AI sedang memperbaiki tekstur dan garis tepi..."
                         }
                     }
                 }
@@ -459,7 +459,7 @@ class MainActivity : ComponentActivity() {
                     exportButton.isEnabled = true
                     exportButton.setOnClickListener { openExportedVideo() }
                     aiProgressLabel.text = "SELESAI • MP4 tersimpan di Movies/VideoEnhancer"
-                    statusView.text = "Video berhasil diproses dengan CPGA-Net"
+                    statusView.text = "Video berhasil diproses dengan VDSR"
                 } else {
                     exportButton.text = "3 • COBA EXPORT LAGI"
                     exportButton.setOnClickListener { startExport() }
