@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -24,6 +25,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.activity.result.IntentSenderRequest
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
@@ -38,12 +49,33 @@ class MainActivity : ComponentActivity() {
     private lateinit var modelButton: Button
     private lateinit var presetButton: Button
     private lateinit var exportButton: Button
+    private lateinit var cloudButton: Button
     private lateinit var cancelButton: Button
     private lateinit var playPauseButton: Button
     private lateinit var aiProgressBar: ProgressBar
     private lateinit var aiProgressLabel: TextView
 
     private var selectedVideoUri: Uri? = null
+
+    private val cloudAuthorizationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            try {
+                val authorization = Identity.getAuthorizationClient(this)
+                    .getAuthorizationResultFromIntent(result.data)
+                if (authorization.accessToken.isNullOrBlank()) {
+                    statusView.text = "Izin Google Drive tidak menghasilkan token akses"
+                } else {
+                    enqueueCloudUpload()
+                }
+            } catch (error: Exception) {
+                statusView.text = "Otorisasi Drive gagal: ${error.message ?: "error"}"
+            }
+        } else {
+            statusView.text = "Izin Google Drive belum diberikan"
+        }
+    }
     private var previewAspectRatio = 16f / 9f
     private var aiEngine: VdsrEngine? = null
     private var isModelLoading = false
@@ -206,6 +238,20 @@ class MainActivity : ComponentActivity() {
         }
         content.addView(exportButton, matchWidthWrapHeight())
 
+        cloudButton = Button(this).apply {
+            text = "KIRIM KE CLOUD AI"
+            isAllCaps = false
+            isEnabled = false
+            setOnClickListener { requestDriveAuthorization() }
+        }
+        content.addView(
+            cloudButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
         cancelButton = Button(this).apply {
             text = "BATALKAN EKSPOR"
             visibility = View.GONE
@@ -336,6 +382,7 @@ class MainActivity : ComponentActivity() {
         modelButton.isEnabled = true
         statusView.text = if (aiEngine == null) "Video dipilih • aktifkan model AI" else "Video siap • VDSR GPU aktif"
         updateExportAvailability()
+        cloudButton.isEnabled = true
     }
 
     private fun loadAndTestAiModel() {
@@ -397,6 +444,86 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private fun requestDriveAuthorization() {
+        val uri = selectedVideoUri ?: run {
+            statusView.text = "Pilih video terlebih dahulu"
+            return
+        }
+        cloudButton.isEnabled = false
+        statusView.text = "Meminta izin akses Google Drive..."
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(
+                listOf(Scope("https://www.googleapis.com/auth/drive"))
+            )
+            .build()
+
+        Identity.getAuthorizationClient(this)
+            .authorize(request)
+            .addOnSuccessListener { authorization ->
+                if (authorization.hasResolution()) {
+                    val pendingIntent = authorization.pendingIntent
+                    if (pendingIntent == null) {
+                        cloudButton.isEnabled = true
+                        statusView.text = "Google tidak memberikan dialog otorisasi"
+                    } else {
+                        cloudAuthorizationLauncher.launch(
+                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                        )
+                    }
+                } else if (!authorization.accessToken.isNullOrBlank()) {
+                    enqueueCloudUpload()
+                } else {
+                    cloudButton.isEnabled = true
+                    statusView.text = "Token Google Drive tidak tersedia"
+                }
+            }
+            .addOnFailureListener { error ->
+                cloudButton.isEnabled = true
+                statusView.text = "Gagal meminta izin Drive: ${error.message ?: "error"}"
+            }
+    }
+
+    private fun enqueueCloudUpload() {
+        val uri = selectedVideoUri ?: return
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<DriveUploadWorker>()
+            .setInputData(workDataOf(DriveUploadWorker.KEY_VIDEO_URI to uri.toString()))
+            .setConstraints(constraints)
+            .addTag("video-enhancer-cloud-upload")
+            .build()
+
+        WorkManager.getInstance(this).enqueue(request)
+        cloudButton.isEnabled = false
+        cloudButton.text = "MENGIRIM KE GOOGLE DRIVE..."
+        statusView.text = "Upload cloud dijadwalkan • aplikasi boleh berjalan di latar belakang"
+
+        WorkManager.getInstance(this)
+            .getWorkInfoByIdLiveData(request.id)
+            .observe(this) { info ->
+                if (info == null) return@observe
+                when (info.state) {
+                    WorkInfo.State.RUNNING -> {
+                        val progress = info.progress.getInt(DriveUploadWorker.KEY_PROGRESS, 0)
+                        statusView.text = "Upload ke Drive: $progress%"
+                    }
+                    WorkInfo.State.SUCCEEDED -> {
+                        cloudButton.isEnabled = true
+                        cloudButton.text = "KIRIM KE CLOUD AI"
+                        statusView.text = "Video berhasil diunggah ke VideoEnhancer/input"
+                    }
+                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                        cloudButton.isEnabled = true
+                        cloudButton.text = "COBA KIRIM ULANG KE CLOUD"
+                        val reason = info.outputData.getString(DriveUploadWorker.KEY_ERROR)
+                        statusView.text = "Upload gagal: ${reason ?: "periksa koneksi dan izin Drive"}"
+                    }
+                    else -> Unit
+                }
+            }
+    }
 
     private fun updateExportAvailability() {
         if (!::exportButton.isInitialized || isExporting) return
