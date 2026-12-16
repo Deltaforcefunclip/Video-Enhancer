@@ -1,16 +1,13 @@
 # Third-party model notice
 
-The application downloads CPGA-Net LiteRT FP16 at build time from the
-Hugging Face repository below. The model is not committed to this Git
-repository; GitHub Actions packages it into the APK.
+The application downloads VDSR LiteRT FP16 at build time from Hugging Face. The binary is not committed to this repository; GitHub Actions packages it into the APK.
 
-- Model: CPGA-Net Low-Light Enhancement, `cpga_fp16.tflite`
-- Source: https://huggingface.co/litert-community/CPGA-Net-LowLight-LiteRT
-- Pinned revision: `e917b2aff0eeb3ca05209e69ab9b719f46949a72`
-- License declared by model repository: MIT
-- Upstream: Shyandram/CPGA-Net-Pytorch
+- Model: VDSR (Very Deep Super-Resolution), `vdsr_256_fp16.tflite`
+- Source: https://huggingface.co/mlboydaisuke/vdsr-litert
+- File size: approximately 1.35 MB
+- Input/output: NHWC [1,256,256,1], normalized luminance [0,1]
+- License: MIT
+- Original weights: twtygqyy/pytorch-vdsr
+- Original paper: Kim et al., "Accurate Image Super-Resolution Using Very Deep Convolutional Networks", CVPR 2016.
 
-The model is provided for low-light enhancement. Its FP16 artifact is
-documented for LiteRT GPU execution. The app deliberately reports a GPU
-initialization failure instead of silently substituting a different model
-or claiming that CPU fallback ran.
+This VDSR artifact refines luminance at its input resolution; it does not perform x2 upscaling. The Android pipeline preserves source video dimensions and original chroma planes, maps the learned luminance residual to the source frame, and passes the decoder presentation timestamps to the encoder.
