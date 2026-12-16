@@ -9,24 +9,23 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Brightness
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import java.util.concurrent.Executors
 
 @UnstableApi
 class MainActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
     private lateinit var statusView: TextView
-    private lateinit var enhanceButton: Button
+    private lateinit var modelButton: Button
 
     private var selectedVideoUri: Uri? = null
-    private var isAutoEnhanceEnabled = false
+    private var aiEngine: CpgaNetEngine? = null
+    private var isModelLoading = false
+    private val aiExecutor = Executors.newSingleThreadExecutor()
 
     private val videoPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -41,7 +40,6 @@ class MainActivity : ComponentActivity() {
                 // Some document providers grant temporary access only.
             }
             selectedVideoUri = uri
-            isAutoEnhanceEnabled = false
             playVideo(uri)
         }
     }
@@ -99,7 +97,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val description = TextView(this).apply {
-            text = "PENINGKATAN OTOMATIS"
+            text = "MODEL AI • LOW-LIGHT ENHANCEMENT"
             textSize = 13f
             setTextColor(0xFF75D69C.toInt())
             gravity = Gravity.CENTER
@@ -107,13 +105,13 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(description, matchWidthWrapHeight())
 
-        enhanceButton = Button(this).apply {
-            text = "AUTO ENHANCE"
+        modelButton = Button(this).apply {
+            text = "UJI MODEL AI GPU"
             isEnabled = false
-            setOnClickListener { toggleAutoEnhance() }
+            setOnClickListener { loadAndTestAiModel() }
         }
         root.addView(
-            enhanceButton,
+            modelButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -121,7 +119,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val note = TextView(this).apply {
-            text = "Satu ketukan untuk menerapkan peningkatan visual otomatis."
+            text = "CPGA-Net • LiteRT FP16 • inferensi lokal di perangkat"
             textSize = 11f
             setTextColor(0xFF8993A2.toInt())
             gravity = Gravity.CENTER
@@ -146,51 +144,58 @@ class MainActivity : ComponentActivity() {
         currentPlayer.setMediaItem(MediaItem.fromUri(uri))
         currentPlayer.prepare()
         currentPlayer.playWhenReady = false
-        enhanceButton.isEnabled = true
-        enhanceButton.text = "AUTO ENHANCE"
-        statusView.text = "Video siap • pilih Auto Enhance"
-    }
-
-    private fun toggleAutoEnhance() {
-        val currentPlayer = player ?: return
-        if (currentPlayer.currentMediaItem == null) return
-
-        isAutoEnhanceEnabled = !isAutoEnhanceEnabled
-        try {
-            currentPlayer.setVideoEffects(
-                if (isAutoEnhanceEnabled) createAutomaticGpuEffects() else emptyList()
-            )
-            enhanceButton.text = if (isAutoEnhanceEnabled) {
-                "MATIKAN ENHANCEMENT"
-            } else {
-                "AUTO ENHANCE"
-            }
-            statusView.text = if (isAutoEnhanceEnabled) {
-                "Preview peningkatan GPU aktif"
-            } else {
-                "Preview asli ditampilkan"
-            }
-        } catch (error: RuntimeException) {
-            isAutoEnhanceEnabled = false
-            currentPlayer.setVideoEffects(emptyList())
-            enhanceButton.text = "AUTO ENHANCE"
-            statusView.text = "Efek GPU gagal diterapkan: ${error.message ?: "error"}"
+        modelButton.isEnabled = true
+        statusView.text = if (aiEngine == null) {
+            "Video siap • uji kesiapan model AI"
+        } else {
+            "Video siap • model AI GPU sudah dimuat"
         }
     }
 
-    /*
-     * Automatic GPU baseline preset.
-     * This is a fixed, non-interactive enhancement profile, not yet an
-     * AI inference model. The mobile AI model will be integrated in the
-     * next processing stage after the video export pipeline is ready.
-     */
-    private fun createAutomaticGpuEffects(): List<Effect> = listOf(
-        Brightness(0.035f),
-        Contrast(0.12f),
-        HslAdjustment.Builder()
-            .adjustSaturation(7f)
-            .build()
-    )
+    private fun loadAndTestAiModel() {
+        if (aiEngine != null) {
+            statusView.text = "Model CPGA-Net sudah aktif • GPU"
+            return
+        }
+        if (isModelLoading) return
+
+        isModelLoading = true
+        modelButton.isEnabled = false
+        modelButton.text = "MEMUAT MODEL AI..."
+
+        aiExecutor.execute {
+            var loadedEngine: CpgaNetEngine? = null
+            try {
+                loadedEngine = CpgaNetEngine.create(this)
+                // Warm-up inference verifies model loading, tensor layout and GPU execution.
+                val testInput = FloatArray(CpgaNetEngine.INPUT_FLOAT_COUNT) { 0.12f }
+                val testOutput = loadedEngine.enhance(testInput)
+                check(testOutput.size == CpgaNetEngine.INPUT_FLOAT_COUNT)
+                check(testOutput.all { it.isFinite() }) {
+                    "Model menghasilkan nilai tidak valid"
+                }
+
+                val readyEngine = loadedEngine
+                runOnUiThread {
+                    aiEngine = readyEngine
+                    isModelLoading = false
+                    modelButton.isEnabled = true
+                    modelButton.text = "MODEL AI GPU SIAP"
+                    statusView.text =
+                        "Inferensi CPGA-Net berhasil • GPU aktif • video belum diproses"
+                }
+            } catch (error: Exception) {
+                loadedEngine?.close()
+                runOnUiThread {
+                    isModelLoading = false
+                    modelButton.isEnabled = true
+                    modelButton.text = "COBA MUAT MODEL LAGI"
+                    statusView.text =
+                        "Model GPU tidak dapat dijalankan: ${error.message ?: "error"}"
+                }
+            }
+        }
+    }
 
     private fun matchWidthWrapHeight() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -209,6 +214,9 @@ class MainActivity : ComponentActivity() {
         playerView.player = null
         player?.release()
         player = null
+        aiEngine?.close()
+        aiEngine = null
+        aiExecutor.shutdown()
         super.onDestroy()
     }
 }
