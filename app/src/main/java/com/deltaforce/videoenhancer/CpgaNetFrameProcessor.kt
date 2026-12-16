@@ -186,8 +186,6 @@ class CpgaNetFrameProcessor(
         x: Int,
         y: Int,
         targetOffset: Int,
-        x: Int,
-        y: Int,
         yBuffer: java.nio.ByteBuffer,
         yBase: Int,
         yRowStride: Int,
