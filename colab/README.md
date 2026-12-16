@@ -14,8 +14,8 @@ Worker ini menghubungkan Google Drive dengan pipeline AI Video Enhancer. Semua k
 
 ## Cara menjalankan
 
-1. Buka file `worker.py` pada GitHub.
-2. Pilih **Open in Colab** (atau salin isi file ke satu cell notebook Colab).
+1. Buka notebook Colab siap pakai: [Open in Google Colab](https://colab.research.google.com/github/Deltaforcefunclip/Video-Enhancer/blob/main/colab/Video_Enhancer_Colab.ipynb).
+2. Pilih **Runtime → Change runtime type → GPU**, lalu jalankan cell utama. Notebook mengunduh `worker.py` terbaru dari repositori.
 3. Di Colab pilih **Runtime → Change runtime type → GPU**. T4 tidak dijamin; Colab menentukan GPU yang tersedia.
 4. Jalankan seluruh isi cell dan izinkan akses Google Drive.
 5. Biarkan cell worker berjalan. Saat file video muncul di folder `input/`, worker akan memprosesnya otomatis.
