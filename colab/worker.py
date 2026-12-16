@@ -32,8 +32,8 @@ MODEL_URL = (
 )
 MODEL_PATH = WEIGHTS_DIR / "RealESRGAN_x2plus.pth"
 POLL_SECONDS = 20
-TILE_SIZE = 512
-FALLBACK_TILE_SIZE = 256
+TILE_SIZE = 0  # Coba full-frame inference terlebih dahulu (tanpa tiling).
+FALLBACK_TILE_SIZES = (512, 256)
 OUTPUT_PREFIX = "AI_Enhanced_"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 
@@ -178,12 +178,12 @@ def load_upsampler():
         model_path=str(MODEL_PATH),
         model=network,
         tile=TILE_SIZE,
-        tile_pad=16,
+        tile_pad=10,
         pre_pad=0,
         half=torch.cuda.is_available(),
         gpu_id=0,
     )
-    print(f"Model Real-ESRGAN x2 siap (GPU FP16, tile awal {TILE_SIZE}, fallback {FALLBACK_TILE_SIZE}).")
+    print(f"Model Real-ESRGAN x2 siap (GPU FP16, full-frame; fallback tile {FALLBACK_TILE_SIZES}).")
     return upsampler
 
 
@@ -231,8 +231,12 @@ def enhance_frames(source: Path, frame_dir: Path, output_frames: Path, upsampler
 
     import torch
 
-    # CuDNN autotuning can improve repeated inference for fixed video dimensions.
+    # Full-frame inference avoids tile stitching overhead. If VRAM is insufficient,
+    # automatically step down to 512px and then 256px tiles. Remember the first
+    # successful setting for the rest of this video instead of retrying per frame.
     torch.backends.cudnn.benchmark = True
+    active_tile_size = TILE_SIZE
+    fallback_sizes = list(FALLBACK_TILE_SIZES)
     started = time.time()
     progress = tqdm(frames, desc=f"Enhance {source.name}", unit="frame")
 
@@ -241,31 +245,38 @@ def enhance_frames(source: Path, frame_dir: Path, output_frames: Path, upsampler
         if image is None:
             raise RuntimeError(f"Frame rusak/tidak dapat dibaca: {frame_path.name}")
 
-        # Start with larger tiles to reduce tile count. If the T4 runs out of
-        # memory, retry this frame once with the conservative 256px tile.
-        upsampler.tile_size = TILE_SIZE
-        try:
-            with torch.inference_mode():
-                enhanced, _ = upsampler.enhance(image, outscale=2)
-        except RuntimeError as exc:
-            is_cuda_oom = "out of memory" in str(exc).lower() or (
-                "cuda" in str(exc).lower() and "memory" in str(exc).lower()
-            )
-            if not is_cuda_oom:
-                raise
-            print(
-                f"\nVRAM tidak cukup pada tile {TILE_SIZE}; "
-                f"mengulang frame {index + 1} dengan tile {FALLBACK_TILE_SIZE}."
-            )
-            torch.cuda.empty_cache()
-            upsampler.tile_size = FALLBACK_TILE_SIZE
-            with torch.inference_mode():
-                enhanced, _ = upsampler.enhance(image, outscale=2)
+        with torch.inference_mode():
+            while True:
+                upsampler.tile_size = active_tile_size
+                try:
+                    enhanced, _ = upsampler.enhance(image, outscale=2)
+                    break
+                except RuntimeError as exc:
+                    message = str(exc).lower()
+                    is_cuda_oom = (
+                        "out of memory" in message
+                        or ("cuda" in message and "memory" in message)
+                    )
+                    if not is_cuda_oom:
+                        raise
+
+                    torch.cuda.empty_cache()
+                    if not fallback_sizes:
+                        raise RuntimeError(
+                            "GPU kehabisan VRAM bahkan pada tile terkecil 256. "
+                            "Coba resolusi input lebih rendah."
+                        ) from exc
+
+                    active_tile_size = fallback_sizes.pop(0)
+                    print(
+                        f"\nVRAM tidak cukup; beralih ke tile {active_tile_size}. "
+                        "Pengaturan ini dipakai untuk frame berikutnya."
+                    )
 
         destination = output_frames / frame_path.name
         if not cv2.imwrite(
             str(destination), enhanced,
-            [cv2.IMWRITE_PNG_COMPRESSION, 1],
+            [cv2.IMWRITE_PNG_COMPRESSION, 0],
         ):
             raise RuntimeError(f"Gagal menyimpan frame: {destination.name}")
 
@@ -273,12 +284,14 @@ def enhance_frames(source: Path, frame_dir: Path, output_frames: Path, upsampler
         completed = index + 1
         progress.set_postfix(
             fps=f"{completed / elapsed:.2f}",
+            tile=str(active_tile_size) if active_tile_size else "full",
             elapsed=f"{elapsed:.0f}s",
         )
         if completed % 25 == 0 or completed == len(frames):
             print(
                 f"Frame selesai: {completed}/{len(frames)} | "
-                f"rata-rata {completed / elapsed:.2f} frame/detik"
+                f"rata-rata {completed / elapsed:.2f} frame/detik | "
+                f"mode tile: {active_tile_size or 'full-frame'}"
             )
 
     return len(frames)
