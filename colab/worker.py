@@ -16,6 +16,8 @@ import subprocess
 import sys
 import time
 import traceback
+import threading
+from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 
@@ -26,6 +28,7 @@ PROCESSING_DIR = DRIVE_ROOT / "processing"
 OUTPUT_DIR = DRIVE_ROOT / "output"
 FAILED_DIR = DRIVE_ROOT / "failed"
 LOG_DIR = DRIVE_ROOT / "logs"
+STATUS_FILE = DRIVE_ROOT / "worker_status.json"
 TEMP_ROOT = Path("/content/video_enhancer_work")
 
 POLL_SECONDS = 20
@@ -40,6 +43,41 @@ SHADOW_INTENSITY = 0.20
 HUD_DETAIL_STRENGTH = 0.55
 AI_LONG_SIDE = 540
 OUTPUT_FPS_OVERRIDE = 0
+
+_STATUS_LOCK = threading.Lock()
+_STATUS = {
+    "status": "STARTING",
+    "mode": "IDLE",
+    "gpu": "Unknown",
+    "current_file": "",
+    "processed_frames": 0,
+    "total_frames": 0,
+    "message": "Worker sedang menyiapkan model",
+}
+
+
+def update_worker_status(**values) -> None:
+    with _STATUS_LOCK:
+        _STATUS.update(values)
+
+
+def write_worker_status() -> None:
+    with _STATUS_LOCK:
+        payload = dict(_STATUS)
+    payload["updated_at"] = int(time.time())
+    payload["updated_at_iso"] = datetime.now(timezone.utc).isoformat()
+    temporary = STATUS_FILE.with_suffix(".json.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(STATUS_FILE)
+    except Exception as exc:
+        print(f"Gagal memperbarui heartbeat Drive: {exc}")
+
+
+def heartbeat_loop() -> None:
+    while True:
+        write_worker_status()
+        time.sleep(15)
 
 
 def run(command: list[str], *, capture: bool = False) -> subprocess.CompletedProcess:
@@ -361,6 +399,11 @@ def process_video(source: Path, sessions) -> None:
         limit_seconds = metadata["duration"]
         frame_limit = max(1, int(round(limit_seconds * fps))) if limit_seconds > 0 else None
 
+        update_worker_status(
+            mode="PROCESSING", current_file=job_path.name,
+            processed_frames=0, total_frames=frame_limit or 0,
+            message="AI sedang memproses video"
+        )
         print(
             f"Memproses {job_path.name}: {metadata['width']}x{metadata['height']} "
             f"@ {metadata['fps']:.3f} fps, {metadata['duration']:.2f}s"
@@ -391,6 +434,11 @@ def process_video(source: Path, sessions) -> None:
                     break
                 writer.write(enhancer.process(frame, processed))
                 processed += 1
+                if processed % 10 == 0:
+                    update_worker_status(
+                        processed_frames=processed, total_frames=frame_limit or 0,
+                        message="AI sedang memproses frame"
+                    )
                 now = time.time()
                 if processed == 1 or processed % 10 == 0 or now - last_report >= 5:
                     elapsed = max(now - started, 1e-6)
@@ -464,6 +512,19 @@ def main() -> None:
     install_dependencies()
     sessions = create_sessions()
 
+    gpu_name = "NVIDIA GPU"
+    try:
+        gpu_name = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            text=True
+        ).strip().splitlines()[0]
+    except Exception:
+        pass
+    update_worker_status(
+        status="ACTIVE", mode="IDLE", gpu=gpu_name, current_file="",
+        processed_frames=0, total_frames=0, message="Worker siap menerima video"
+    )
+    threading.Thread(target=heartbeat_loop, name="drive-heartbeat", daemon=True).start()
     print("\nVideo Enhancer ONNX Worker aktif.")
     print(f"Model: {MODEL_DIR}")
     print(f"Pantau: {INPUT_DIR}")
@@ -485,7 +546,15 @@ def main() -> None:
                 if not source.exists() or source.stat().st_size != initial_size:
                     continue
                 print(f"Video baru terdeteksi: {source.name}")
+                update_worker_status(
+                    mode="PROCESSING", current_file=source.name,
+                    processed_frames=0, total_frames=0, message="Menyiapkan video"
+                )
                 process_video(source, sessions)
+                update_worker_status(
+                    mode="IDLE", current_file="", processed_frames=0,
+                    total_frames=0, message="Menunggu video baru"
+                )
             except FileNotFoundError:
                 # Another worker may have atomically claimed the file.
                 continue
