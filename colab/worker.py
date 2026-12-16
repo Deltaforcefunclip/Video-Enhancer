@@ -8,6 +8,7 @@ MP4 files to output. No server, tunnel, or exposed port is created.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -26,10 +27,14 @@ OUTPUT_DIR = DRIVE_ROOT / "output"
 FAILED_DIR = DRIVE_ROOT / "failed"
 LOG_DIR = DRIVE_ROOT / "logs"
 WEIGHTS_DIR = Path("/content/VideoEnhancer_weights")
-MODEL_URL = (
+MODEL_URLS = (
+    # Sumber resmi upstream, lalu mirror Hugging Face dengan SHA-256 identik.
     "https://github.com/xinntao/Real-ESRGAN/releases/download/"
-    "v0.2.1/RealESRGAN_x2plus.pth"
+    "v0.2.1/RealESRGAN_x2plus.pth",
+    "https://huggingface.co/2kpr/Real-ESRGAN/resolve/main/RealESRGAN_x2plus.pth",
 )
+MODEL_SHA256 = "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb"
+MODEL_MIN_BYTES = 60_000_000
 MODEL_PATH = WEIGHTS_DIR / "RealESRGAN_x2plus.pth"
 POLL_SECONDS = 20
 TILE_SIZE = 0  # Coba full-frame inference terlebih dahulu (tanpa tiling).
@@ -156,14 +161,61 @@ def load_upsampler():
     from basicsr.archs.rrdbnet_arch import RRDBNet
     from realesrgan import RealESRGANer
 
-    if not MODEL_PATH.exists() or MODEL_PATH.stat().st_size < 1_000_000:
-        print("Mengunduh model resmi RealESRGAN_x2plus...")
+    if not MODEL_PATH.exists() or MODEL_PATH.stat().st_size < MODEL_MIN_BYTES:
+        import requests
+
+        print("Mengunduh bobot RealESRGAN_x2plus (67 MB)...")
         temporary = MODEL_PATH.with_suffix(".download")
-        urllib.request.urlretrieve(MODEL_URL, temporary)
-        if temporary.stat().st_size < 1_000_000:
-            temporary.unlink(missing_ok=True)
-            raise RuntimeError("Unduhan bobot model tidak lengkap.")
-        temporary.replace(MODEL_PATH)
+        temporary.unlink(missing_ok=True)
+        errors = []
+
+        for model_url in MODEL_URLS:
+            try:
+                print(f"Sumber model: {model_url.split('/')[2]}")
+                digest = hashlib.sha256()
+                downloaded = 0
+                with requests.get(
+                    model_url,
+                    stream=True,
+                    timeout=(30, 180),
+                    headers={"User-Agent": "VideoEnhancer-Colab/1.0"},
+                ) as response:
+                    response.raise_for_status()
+                    with temporary.open("wb") as output_file:
+                        for chunk in response.iter_content(chunk_size=8 * 1024 * 1024):
+                            if not chunk:
+                                continue
+                            output_file.write(chunk)
+                            digest.update(chunk)
+                            downloaded += len(chunk)
+
+                if downloaded < MODEL_MIN_BYTES:
+                    raise RuntimeError(
+                        f"File terlalu kecil: {downloaded:,} byte."
+                    )
+                actual_sha256 = digest.hexdigest()
+                if actual_sha256 != MODEL_SHA256:
+                    raise RuntimeError(
+                        "Checksum model tidak cocok; file ditolak "
+                        f"(SHA-256: {actual_sha256})."
+                    )
+
+                temporary.replace(MODEL_PATH)
+                print(
+                    f"Model berhasil diunduh dan diverifikasi: "
+                    f"{MODEL_PATH} ({downloaded / 1_000_000:.1f} MB)"
+                )
+                break
+            except Exception as exc:
+                errors.append(f"{model_url}: {type(exc).__name__}: {exc}")
+                temporary.unlink(missing_ok=True)
+                print(f"Sumber gagal: {type(exc).__name__}: {exc}")
+        else:
+            raise RuntimeError(
+                "Gagal mengunduh model dari semua sumber. "
+                "Coba jalankan ulang cell setelah beberapa menit.\\n"
+                + "\\n".join(errors)
+            )
 
     network = RRDBNet(
         num_in_ch=3,
