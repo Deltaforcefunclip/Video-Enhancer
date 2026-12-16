@@ -76,13 +76,20 @@ class CpgaNetFrameProcessor(
             for (column in 0 until width) {
                 val sourceIndex = sourceRow + column * yPlane.pixelStride
                 val sourceY = yBuffer.get(sourceIndex).toInt() and 0xFF
-                val mapX = (column.toFloat() / max(1, width - 1)) *
+                // Map the model's square center crop back to its matching source area.
+                // Pixels outside the crop use the nearest edge correction.
+                val mapX = ((column.toFloat() - cropLeft) / cropSize) *
                     (CpgaNetEngine.INPUT_WIDTH - 1)
-                val mapY = (row.toFloat() / max(1, height - 1)) *
+                val mapY = ((row.toFloat() - cropTop) / cropSize) *
                     (CpgaNetEngine.INPUT_HEIGHT - 1)
-                val gain = sampleGain(mapX, mapY)
+                val gain = sampleGain(
+                    mapX.coerceIn(0f, (CpgaNetEngine.INPUT_WIDTH - 1).toFloat()),
+                    mapY.coerceIn(0f, (CpgaNetEngine.INPUT_HEIGHT - 1).toFloat())
+                )
+                // CPGA input conversion uses limited-range YUV (16..235).
+                val enhancedY = 16f + (sourceY - 16f).coerceAtLeast(0f) * gain
                 output[row * width + column] =
-                    (sourceY * gain).toInt().coerceIn(0, 255).toByte()
+                    enhancedY.toInt().coerceIn(16, 235).toByte()
             }
         }
         return output
@@ -220,12 +227,16 @@ class CpgaNetFrameProcessor(
         vRowStride: Int,
         vPixelStride: Int
     ) {
-        val x0 = floor(x).toInt().coerceIn(0, width - 1)
-        val y0 = floor(y).toInt().coerceIn(0, height - 1)
+        val safeX = x.coerceIn(0f, (width - 1).toFloat())
+        val safeY = y.coerceIn(0f, (height - 1).toFloat())
+        val floorX = floor(safeX)
+        val floorY = floor(safeY)
+        val x0 = floorX.toInt()
+        val y0 = floorY.toInt()
         val x1 = min(width - 1, x0 + 1)
         val y1 = min(height - 1, y0 + 1)
-        val fx = (x - floor(x)).coerceIn(0f, 1f)
-        val fy = (y - floor(y)).coerceIn(0f, 1f)
+        val fx = (safeX - floorX).coerceIn(0f, 1f)
+        val fy = (safeY - floorY).coerceIn(0f, 1f)
 
         readRgb(
             x0, y0, 0, yBuffer, yBase, yRowStride, yPixelStride,
