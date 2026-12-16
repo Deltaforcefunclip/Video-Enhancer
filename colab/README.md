@@ -41,3 +41,7 @@ MyDrive/VideoEnhancer/
 - Jika proses gagal, periksa file log di `logs/` dan video sumber di `failed/`. Jangan hapus file gagal sebelum penyebabnya diketahui.
 - Model weight diunduh ke penyimpanan sementara Colab, bukan ke repositori atau Google Drive.
 - Tidak perlu mengubah OAuth Android, SHA-1, atau secret GitHub untuk menjalankan worker ini.
+
+### Catatan kompatibilitas Python 3.13
+
+Colab terbaru menggunakan Python 3.13. Worker tidak lagi memasang paket BasicSR/Real-ESRGAN melalui paket PyPI lama (yang gagal saat membuat metadata pada Python 3.13). Worker mengambil source resmi kedua proyek dan memuatnya langsung, lalu memasang dependensi pendukung tanpa mengubah PyTorch/CUDA bawaan Colab.
